@@ -26,19 +26,26 @@ func (r *FactorRepo) Create(ctx context.Context, f *auth.Factor) error {
 	return err
 }
 
+// factorColumns and scanFactor keep every factor read complete. A list that
+// skipped secret_enc made login reject every valid TOTP code.
+const factorColumns = `id, user_id, factor_type, COALESCE(secret_enc, ''), verified, COALESCE(label, ''), COALESCE(credential_id, ''), COALESCE(public_key, ''), sign_count, created_at`
+
+func scanFactor(row pgx.Row) (auth.Factor, error) {
+	var f auth.Factor
+	err := row.Scan(&f.ID, &f.UserID, &f.FactorType, &f.SecretEnc, &f.Verified, &f.Label, &f.CredentialID, &f.PublicKey, &f.SignCount, &f.CreatedAt)
+	return f, err
+}
+
 func (r *FactorRepo) ListByUserID(ctx context.Context, userID uuid.UUID) ([]auth.Factor, error) {
-	rows, err := r.db.Query(ctx, `
-		SELECT id, user_id, factor_type, COALESCE(label, ''), verified, created_at
-		FROM factors WHERE user_id = $1 ORDER BY created_at
-	`, userID)
+	rows, err := r.db.Query(ctx, `SELECT `+factorColumns+` FROM factors WHERE user_id = $1 ORDER BY created_at`, userID)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	var out []auth.Factor
 	for rows.Next() {
-		var f auth.Factor
-		if err := rows.Scan(&f.ID, &f.UserID, &f.FactorType, &f.Label, &f.Verified, &f.CreatedAt); err != nil {
+		f, err := scanFactor(rows)
+		if err != nil {
 			return nil, err
 		}
 		out = append(out, f)
@@ -47,11 +54,7 @@ func (r *FactorRepo) ListByUserID(ctx context.Context, userID uuid.UUID) ([]auth
 }
 
 func (r *FactorRepo) GetByID(ctx context.Context, id uuid.UUID) (*auth.Factor, error) {
-	var f auth.Factor
-	err := r.db.QueryRow(ctx, `
-		SELECT id, user_id, factor_type, COALESCE(secret_enc, ''), verified, COALESCE(label, ''), COALESCE(credential_id, ''), COALESCE(public_key, ''), sign_count, created_at
-		FROM factors WHERE id = $1
-	`, id).Scan(&f.ID, &f.UserID, &f.FactorType, &f.SecretEnc, &f.Verified, &f.Label, &f.CredentialID, &f.PublicKey, &f.SignCount, &f.CreatedAt)
+	f, err := scanFactor(r.db.QueryRow(ctx, `SELECT `+factorColumns+` FROM factors WHERE id = $1`, id))
 	if err != nil {
 		if err == pgx.ErrNoRows {
 			return nil, nil
