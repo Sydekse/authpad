@@ -8,6 +8,7 @@ import (
 
 	"github.com/Sydekse/authpad/pkg/auth"
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/pquerna/otp/totp"
 )
 
@@ -41,6 +42,38 @@ func TestLoginAcceptsConfirmedTOTPCode(t *testing.T) {
 	}
 	if err := a.CompleteMFA(ctx, login.SessionID, userID, currentCode(t, enroll.Secret)); err != nil {
 		t.Fatalf("valid code rejected: %v", err)
+	}
+}
+
+func TestLoginRequiresMFAWhenSignCountIsNull(t *testing.T) {
+	a, _ := testAuth(t)
+	ctx := context.Background()
+	email := fmt.Sprintf("totp-%s@example.com", uuid.NewString())
+	created, err := a.CreateAccount(ctx, auth.CreateAccountRequest{Email: email, Password: "password1", Profile: map[string]any{"name": "TOTP User"}, SkipSession: true}, "127.0.0.1", "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	enroll, err := a.EnrollTOTP(ctx, created.UserID, "Authenticator")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := a.ConfirmTOTP(ctx, created.UserID, enroll.FactorID, currentCode(t, enroll.Secret)); err != nil {
+		t.Fatal(err)
+	}
+	conn, err := pgx.Connect(ctx, testDSN(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close(ctx)
+	if _, err := conn.Exec(ctx, `UPDATE factors SET sign_count = NULL WHERE user_id = $1`, created.UserID); err != nil {
+		t.Fatal(err)
+	}
+	login, err := a.Login(ctx, email, "password1", "127.0.0.1", "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !login.MFARequired {
+		t.Fatal("a factor with a NULL sign_count let login skip MFA")
 	}
 }
 
