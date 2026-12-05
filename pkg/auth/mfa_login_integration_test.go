@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -171,4 +172,94 @@ func wrongCode(code string) string {
 	b := []byte(code)
 	b[0] = '0' + (b[0]-'0'+5)%10
 	return string(b)
+}
+
+func TestLoginLeavesNoFullSessionWhenMarkingMFAPendingFails(t *testing.T) {
+	a, _ := testAuth(t)
+	ctx := context.Background()
+	email, userID, _ := confirmedTOTPUser(t, a)
+	fn := "refuse_mfa_pending_" + strings.ReplaceAll(userID.String(), "-", "")
+	execSQL(t, fmt.Sprintf(`CREATE FUNCTION %s() RETURNS trigger LANGUAGE plpgsql AS $$
+		BEGIN RAISE EXCEPTION 'mfa_pending update refused'; END $$`, fn))
+	execSQL(t, fmt.Sprintf(`CREATE TRIGGER %s BEFORE UPDATE OF mfa_pending ON sessions
+		FOR EACH ROW WHEN (NEW.user_id = '%s' AND NEW.mfa_pending) EXECUTE FUNCTION %s()`, fn, userID, fn))
+	t.Cleanup(func() {
+		execSQL(t, fmt.Sprintf(`DROP TRIGGER %s ON sessions`, fn))
+		execSQL(t, fmt.Sprintf(`DROP FUNCTION %s()`, fn))
+	})
+
+	login, err := a.Login(ctx, email, "password1", "127.0.0.1", "test")
+	if err == nil && !login.MFARequired {
+		t.Fatal("login skipped MFA for a user with an authenticator")
+	}
+	if n := countRows(t, `SELECT count(*) FROM sessions WHERE user_id = $1 AND NOT mfa_pending AND NOT revoked`, userID); n != 0 {
+		t.Fatalf("login left %d full session(s) for a user with an authenticator", n)
+	}
+}
+
+func TestMagicLinkRequiresMFAForAuthenticatorUser(t *testing.T) {
+	e := newMagicEnvWith(t, func(c *auth.Config) { c.MagicLink.AllowPasswordAccounts = true })
+	email := strings.ToLower(uniqueEmail())
+	userID := e.createAccount(t, email, true, true).UserID
+	confirmTOTP(t, e.a, userID)
+
+	_, path := e.issue(t, email, e.org.Slug, "")
+	if rec := e.verify(path); rec.Code != http.StatusSeeOther {
+		t.Fatalf("verify = %d body=%s", rec.Code, rec.Body.String())
+	}
+	if n := e.count(t, `SELECT count(*) FROM sessions WHERE user_id = $1 AND NOT mfa_pending AND NOT revoked`, userID); n != 0 {
+		t.Fatalf("magic link created %d full session(s) for a user with an authenticator", n)
+	}
+	if n := e.count(t, `SELECT count(*) FROM sessions WHERE user_id = $1 AND mfa_pending`, userID); n != 1 {
+		t.Fatalf("magic link created %d MFA-pending sessions, want 1", n)
+	}
+}
+
+func TestMagicLinkFailsClosedWhenFactorsCannotBeRead(t *testing.T) {
+	e := newMagicEnvWith(t, func(c *auth.Config) { c.MagicLink.AllowPasswordAccounts = true })
+	email := strings.ToLower(uniqueEmail())
+	userID := e.createAccount(t, email, true, true).UserID
+	confirmTOTP(t, e.a, userID)
+	execSQL(t, `UPDATE factors SET created_at = 'infinity' WHERE user_id = $1`, userID)
+
+	_, path := e.issue(t, email, e.org.Slug, "")
+	rec := e.verify(path)
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("verify = %d Location=%q, want 500", rec.Code, rec.Header().Get("Location"))
+	}
+	for _, c := range rec.Result().Cookies() {
+		if c.Name == "session" && c.Value != "" {
+			t.Fatal("magic link set a session cookie when factors could not be read")
+		}
+	}
+	if n := e.count(t, `SELECT count(*) FROM sessions WHERE user_id = $1 AND NOT revoked`, userID); n != 0 {
+		t.Fatalf("magic link left %d live session(s) when factors could not be read", n)
+	}
+}
+
+func confirmTOTP(t *testing.T, a *auth.Auth, userID uuid.UUID) {
+	t.Helper()
+	ctx := context.Background()
+	enroll, err := a.EnrollTOTP(ctx, userID, "Authenticator")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := a.ConfirmTOTP(ctx, userID, enroll.FactorID, currentCode(t, enroll.Secret)); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func countRows(t *testing.T, query string, args ...any) int {
+	t.Helper()
+	ctx := context.Background()
+	conn, err := pgx.Connect(ctx, testDSN(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close(ctx)
+	var n int
+	if err := conn.QueryRow(ctx, query, args...).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	return n
 }
