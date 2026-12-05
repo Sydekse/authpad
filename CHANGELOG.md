@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **Fix:** MFA login accepts a code from a confirmed TOTP factor. In every release since 0.1.0, the login check read factors without their secret, so `CompleteMFA` and `POST /auth/mfa/challenge` rejected every valid code and only recovery codes worked.
+
 ## 0.3.0
 
 - Account lock: `POST /admin/users/{id}/lock` and `/unlock`. Locked password and OAuth sign-in return `ACCOUNT_LOCKED`. Unlock only clears `locked`, not `suspended`.
