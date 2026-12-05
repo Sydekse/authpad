@@ -174,7 +174,7 @@ func (h *AuthHandlers) Login(w http.ResponseWriter, r *http.Request) {
 			ttl = 30 * 24 * time.Hour
 		}
 	}
-	token, sess, err := h.Auth.CreateSessionWithTTL(r.Context(), user.ID, ip, ua, ttl)
+	token, sess, err := h.Auth.CreateSessionWithTTL(r.Context(), user.ID, ip, ua, ttl, needMFA)
 	if err != nil {
 		apierror.Internal(w, "LOGIN_FAILED", "Could not create session")
 		return
@@ -188,10 +188,6 @@ func (h *AuthHandlers) Login(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if needMFA {
-		if err := h.Auth.SetSessionMFAPending(r.Context(), sess.ID, true); err != nil {
-			apierror.Internal(w, "LOGIN_FAILED", "Could not start MFA challenge")
-			return
-		}
 		setSessionCookie(w, token, h.Cfg, ttl)
 		writeJSON(w, http.StatusOK, map[string]any{
 			"mfa_required": true,

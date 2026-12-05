@@ -135,19 +135,16 @@ func (s *OAuthService) finishSession(ctx context.Context, userID uuid.UUID, ipAd
 			return nil, err
 		}
 	}
-	token, sess, err := s.authSvc.CreateSession(ctx, userID, ipAddress, userAgent)
+	token, sess, err := s.authSvc.CreateSession(ctx, userID, ipAddress, userAgent, needMFA)
 	if err != nil {
 		return nil, err
 	}
 	out := &TokenAndUser{Token: token, SessionID: sess.ID, ExpiresAt: sess.ExpiresAt}
 	if needMFA {
-		if err := s.authSvc.SetSessionMFAPending(ctx, sess.ID, true); err != nil {
-			return nil, err
-		}
 		out.MFARequired = true
 		return out, nil
 	}
-	if s.cfg.Hooks.OnLogin != nil && !out.MFARequired {
+	if s.cfg.Hooks.OnLogin != nil {
 		if err := s.cfg.Hooks.OnLogin(ctx, userID); err != nil {
 			_ = s.authSvc.RevokeSession(ctx, sess.ID)
 			return nil, err
