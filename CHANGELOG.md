@@ -3,6 +3,7 @@
 ## Unreleased
 
 - **Fix:** MFA login accepts a code from a confirmed TOTP factor. In every release since 0.1.0, the login check read factors without their secret, so `CompleteMFA` and `POST /auth/mfa/challenge` rejected every valid code and only recovery codes worked.
+- **Security fix:** Login fails closed when it cannot read a user's MFA factors. Before, `Login`, `POST /auth/login`, and OAuth sign-in treated a factor read error as "no MFA" and issued a full session. A NULL `verified` or `created_at` on any factor caused such an error. Now they refuse the sign-in with a server error, and the factor read treats a NULL `verified` as unconfirmed.
 
 ## 0.3.0
 

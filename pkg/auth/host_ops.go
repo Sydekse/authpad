@@ -146,6 +146,12 @@ func (a *Auth) Login(ctx context.Context, email, password, ip, ua string) (*Logi
 		}
 		return nil, err
 	}
+	needMFA := false
+	if a.srv.MFASvc != nil {
+		if needMFA, err = a.srv.MFASvc.UserHasMFA(ctx, user.ID); err != nil {
+			return nil, err
+		}
+	}
 	ttl := a.config().Session.TTL
 	if ttl <= 0 {
 		ttl = 7 * 24 * time.Hour
@@ -166,13 +172,11 @@ func (a *Auth) Login(ctx context.Context, email, password, ip, ua string) (*Logi
 			_ = a.srv.OrgSvc.SwitchActive(ctx, sess.ID, user.ID, orgs[0].ID)
 		}
 	}
-	if a.srv.MFASvc != nil {
-		if has, err := a.srv.MFASvc.UserHasMFA(ctx, user.ID); err == nil && has {
-			if err := a.srv.AuthSvc.SetSessionMFAPending(ctx, sess.ID, true); err != nil {
-				return nil, err
-			}
-			out.MFARequired = true
+	if needMFA {
+		if err := a.srv.AuthSvc.SetSessionMFAPending(ctx, sess.ID, true); err != nil {
+			return nil, err
 		}
+		out.MFARequired = true
 	}
 	return out, nil
 }
