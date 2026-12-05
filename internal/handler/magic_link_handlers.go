@@ -187,8 +187,16 @@ func (h *MagicLinkHandlers) Verify(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// From here on this mirrors Login.
+	needMFA := false
+	if h.MFA != nil {
+		if needMFA, err = h.MFA.UserHasMFA(r.Context(), user.ID); err != nil {
+			log.Error().Err(err).Msg("magic link: check MFA factors failed")
+			apierror.Internal(w, "LOGIN_FAILED", "Could not check MFA factors")
+			return
+		}
+	}
 	ttl := h.Cfg.Session.TTL
-	token, sess, err := h.Auth.CreateSessionWithTTL(r.Context(), user.ID, ip, ua, ttl)
+	token, sess, err := h.Auth.CreateSessionWithTTL(r.Context(), user.ID, ip, ua, ttl, needMFA)
 	if err != nil {
 		log.Error().Err(err).Msg("magic link: create session failed")
 		apierror.Internal(w, "LOGIN_FAILED", "Could not create session")
@@ -203,16 +211,10 @@ func (h *MagicLinkHandlers) Verify(w http.ResponseWriter, r *http.Request) {
 		middleware.EnsureCSRFCookie(w, r)
 	}
 
-	if h.MFA != nil {
-		if has, err := h.MFA.UserHasMFA(r.Context(), user.ID); err == nil && has {
-			if err := h.Auth.SetSessionMFAPending(r.Context(), sess.ID, true); err != nil {
-				apierror.Internal(w, "LOGIN_FAILED", "Could not start MFA challenge")
-				return
-			}
-			// The session cannot be used until /auth/mfa/challenge succeeds.
-			h.complete(w, r, res, token, sess.ID, ttl, true)
-			return
-		}
+	if needMFA {
+		// The session cannot be used until /auth/mfa/challenge succeeds.
+		h.complete(w, r, res, token, sess.ID, ttl, true)
+		return
 	}
 
 	if h.Audit != nil {

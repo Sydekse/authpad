@@ -249,13 +249,15 @@ func (s *AuthService) MarkEmailVerified(ctx context.Context, userID uuid.UUID) e
 	return s.userRepo.SetEmailVerified(ctx, userID)
 }
 
-func (s *AuthService) CreateSession(ctx context.Context, userID uuid.UUID, ipAddress, userAgent string) (token string, sess *auth.Session, err error) {
-	return s.CreateSessionWithTTL(ctx, userID, ipAddress, userAgent, s.sessionCfg.TTL)
+func (s *AuthService) CreateSession(ctx context.Context, userID uuid.UUID, ipAddress, userAgent string, mfaPending bool) (token string, sess *auth.Session, err error) {
+	return s.CreateSessionWithTTL(ctx, userID, ipAddress, userAgent, s.sessionCfg.TTL, mfaPending)
 }
 
 // CreateSessionWithTTL creates a session that expires after ttl.
 // Pass Session.RememberMeTTL for "remember me" logins (typically 30 days).
-func (s *AuthService) CreateSessionWithTTL(ctx context.Context, userID uuid.UUID, ipAddress, userAgent string, ttl time.Duration) (token string, sess *auth.Session, err error) {
+// An mfaPending session is inserted pending, so no full session ever exists
+// for a user who still owes an MFA code.
+func (s *AuthService) CreateSessionWithTTL(ctx context.Context, userID uuid.UUID, ipAddress, userAgent string, ttl time.Duration, mfaPending bool) (token string, sess *auth.Session, err error) {
 	token, err = security.GenerateOpaqueToken()
 	if err != nil {
 		return "", nil, err
@@ -287,6 +289,7 @@ func (s *AuthService) CreateSessionWithTTL(ctx context.Context, userID uuid.UUID
 		ExpiresAt:    expiresAt,
 		LastActiveAt: now,
 		Revoked:      false,
+		MFAPending:   mfaPending,
 		Staff:        staff,
 	}
 	if err := s.sessionRepo.Create(ctx, sess); err != nil {
