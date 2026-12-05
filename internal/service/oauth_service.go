@@ -128,19 +128,24 @@ func (s *OAuthService) finishSession(ctx context.Context, userID uuid.UUID, ipAd
 	if u, err := s.userRepo.GetByID(ctx, userID); err == nil && u != nil && u.Status == "locked" {
 		return nil, ErrAccountLocked
 	}
+	needMFA := false
+	if s.mfaSvc != nil {
+		var err error
+		if needMFA, err = s.mfaSvc.UserHasMFA(ctx, userID); err != nil {
+			return nil, err
+		}
+	}
 	token, sess, err := s.authSvc.CreateSession(ctx, userID, ipAddress, userAgent)
 	if err != nil {
 		return nil, err
 	}
 	out := &TokenAndUser{Token: token, SessionID: sess.ID, ExpiresAt: sess.ExpiresAt}
-	if s.mfaSvc != nil {
-		if has, err := s.mfaSvc.UserHasMFA(ctx, userID); err == nil && has {
-			if err := s.authSvc.SetSessionMFAPending(ctx, sess.ID, true); err != nil {
-				return nil, err
-			}
-			out.MFARequired = true
-			return out, nil
+	if needMFA {
+		if err := s.authSvc.SetSessionMFAPending(ctx, sess.ID, true); err != nil {
+			return nil, err
 		}
+		out.MFARequired = true
+		return out, nil
 	}
 	if s.cfg.Hooks.OnLogin != nil && !out.MFARequired {
 		if err := s.cfg.Hooks.OnLogin(ctx, userID); err != nil {

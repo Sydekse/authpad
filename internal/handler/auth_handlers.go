@@ -157,6 +157,13 @@ func (h *AuthHandlers) Login(w http.ResponseWriter, r *http.Request) {
 		apierror.Unauthorized(w, "INVALID_CREDENTIALS", "Invalid email or password")
 		return
 	}
+	needMFA := false
+	if h.MFA != nil {
+		if needMFA, err = h.MFA.UserHasMFA(r.Context(), user.ID); err != nil {
+			apierror.Internal(w, "LOGIN_FAILED", "Could not check MFA factors")
+			return
+		}
+	}
 
 	ip := clientIP(r, h.Cfg)
 	ua := r.Header.Get("User-Agent")
@@ -180,20 +187,18 @@ func (h *AuthHandlers) Login(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	if h.MFA != nil {
-		if has, err := h.MFA.UserHasMFA(r.Context(), user.ID); err == nil && has {
-			if err := h.Auth.SetSessionMFAPending(r.Context(), sess.ID, true); err != nil {
-				apierror.Internal(w, "LOGIN_FAILED", "Could not start MFA challenge")
-				return
-			}
-			setSessionCookie(w, token, h.Cfg, ttl)
-			writeJSON(w, http.StatusOK, map[string]any{
-				"mfa_required": true,
-				"token":        token,
-				"user":         UserInfo{ID: user.ID.String(), Email: user.Email, Name: name, EmailVerified: user.EmailVerified},
-			})
+	if needMFA {
+		if err := h.Auth.SetSessionMFAPending(r.Context(), sess.ID, true); err != nil {
+			apierror.Internal(w, "LOGIN_FAILED", "Could not start MFA challenge")
 			return
 		}
+		setSessionCookie(w, token, h.Cfg, ttl)
+		writeJSON(w, http.StatusOK, map[string]any{
+			"mfa_required": true,
+			"token":        token,
+			"user":         UserInfo{ID: user.ID.String(), Email: user.Email, Name: name, EmailVerified: user.EmailVerified},
+		})
+		return
 	}
 
 	if h.Audit != nil {

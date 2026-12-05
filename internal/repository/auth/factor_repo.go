@@ -28,7 +28,7 @@ func (r *FactorRepo) Create(ctx context.Context, f *auth.Factor) error {
 
 // factorColumns and scanFactor keep every factor read complete. A list that
 // skipped secret_enc made login reject every valid TOTP code.
-const factorColumns = `id, user_id, factor_type, COALESCE(secret_enc, ''), verified, COALESCE(label, ''), COALESCE(credential_id, ''), COALESCE(public_key, ''), COALESCE(sign_count, 0), created_at`
+const factorColumns = `id, user_id, factor_type, COALESCE(secret_enc, ''), COALESCE(verified, false), COALESCE(label, ''), COALESCE(credential_id, ''), COALESCE(public_key, ''), COALESCE(sign_count, 0), COALESCE(created_at, 'epoch')`
 
 func scanFactor(row pgx.Row) (auth.Factor, error) {
 	var f auth.Factor
