@@ -100,7 +100,7 @@ func (s *AccountService) CreateAccount(ctx context.Context, req CreateAccountReq
 	var sessID uuid.UUID
 	var expiresAt string
 	if !req.SkipSession {
-		tok, sess, err := s.authSvc.CreateSession(ctx, userID, ipAddress, userAgent)
+		tok, sess, err := s.authSvc.CreateSession(ctx, userID, ipAddress, userAgent, false)
 		if err != nil {
 			if s.idpSvc != nil {
 				_ = s.idpSvc.RollbackProfile(ctx, userID)
