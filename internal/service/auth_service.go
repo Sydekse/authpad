@@ -481,22 +481,30 @@ func (s *AuthService) CreatePasswordResetToken(ctx context.Context, email string
 	return rawToken, nil
 }
 
+// ResetPassword sets a new password with a reset token. The token is spent once
+// it passes the policy check, even if the reset then fails. On success every
+// session and every other reset token of the user is revoked.
 func (s *AuthService) ResetPassword(ctx context.Context, rawToken, newPassword string) error {
 	if err := s.ValidatePasswordPolicy(newPassword); err != nil {
 		return err
 	}
-	tokenHash := security.HashToken(rawToken)
-	t, err := s.resetTokenRepo.GetByTokenHash(ctx, tokenHash)
+	t, err := s.resetTokenRepo.Consume(ctx, security.HashToken(rawToken))
 	if err != nil || t == nil {
 		return ErrResetTokenInvalid
+	}
+	u, err := s.userRepo.GetByID(ctx, t.UserID)
+	if err != nil || u == nil {
+		return ErrResetTokenInvalid
+	}
+	if u.Status != "active" {
+		return ErrAccountInactive
 	}
 	cred, err := s.credRepo.GetByUserID(ctx, t.UserID)
 	if err != nil {
 		return ErrNoPasswordCredential
 	}
 	if cred == nil {
-		u, err := s.userRepo.GetByID(ctx, t.UserID)
-		if err != nil || u == nil || !u.EmailVerified {
+		if !u.EmailVerified {
 			return ErrNoPasswordCredential
 		}
 		if err := s.CreateCredential(ctx, t.UserID, newPassword); err != nil {
@@ -511,7 +519,10 @@ func (s *AuthService) ResetPassword(ctx context.Context, rawToken, newPassword s
 			return err
 		}
 	}
-	return s.resetTokenRepo.DeleteByID(ctx, t.ID)
+	if _, err := s.RevokeAllSessionsForUser(ctx, t.UserID); err != nil {
+		return err
+	}
+	return s.resetTokenRepo.DeleteByUserID(ctx, t.UserID)
 }
 
 func (s *AuthService) CreateEmailVerificationToken(ctx context.Context, userID uuid.UUID) (string, error) {

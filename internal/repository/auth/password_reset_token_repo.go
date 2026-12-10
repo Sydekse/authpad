@@ -29,13 +29,14 @@ func (r *PasswordResetTokenRepo) Create(ctx context.Context, t *auth.PasswordRes
 	return err
 }
 
-// GetByTokenHash returns the token record if found and not expired.
-func (r *PasswordResetTokenRepo) GetByTokenHash(ctx context.Context, tokenHash string) (*auth.PasswordResetToken, error) {
+// Consume deletes an unexpired token and returns it, or nil if there is none.
+// Of concurrent callers with the same token, exactly one gets it.
+func (r *PasswordResetTokenRepo) Consume(ctx context.Context, tokenHash string) (*auth.PasswordResetToken, error) {
 	var t auth.PasswordResetToken
 	err := r.db.QueryRow(ctx, `
-		SELECT id, user_id, token_hash, expires_at, created_at
-		FROM password_reset_tokens
+		DELETE FROM password_reset_tokens
 		WHERE token_hash = $1 AND expires_at > NOW()
+		RETURNING id, user_id, token_hash, expires_at, created_at
 	`, tokenHash).Scan(&t.ID, &t.UserID, &t.TokenHash, &t.ExpiresAt, &t.CreatedAt)
 	if err != nil {
 		if err == pgx.ErrNoRows {
@@ -46,9 +47,9 @@ func (r *PasswordResetTokenRepo) GetByTokenHash(ctx context.Context, tokenHash s
 	return &t, nil
 }
 
-// DeleteByID removes a token (after successful reset).
-func (r *PasswordResetTokenRepo) DeleteByID(ctx context.Context, id uuid.UUID) error {
-	_, err := r.db.Exec(ctx, `DELETE FROM password_reset_tokens WHERE id = $1`, id)
+// DeleteByUserID removes every reset token of a user.
+func (r *PasswordResetTokenRepo) DeleteByUserID(ctx context.Context, userID uuid.UUID) error {
+	_, err := r.db.Exec(ctx, `DELETE FROM password_reset_tokens WHERE user_id = $1`, userID)
 	return err
 }
 

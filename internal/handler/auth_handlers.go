@@ -263,6 +263,10 @@ func (h *AuthHandlers) PasswordReset(w http.ResponseWriter, r *http.Request) {
 			apierror.BadRequest(w, "WEAK_PASSWORD", err.Error())
 			return
 		}
+		if err == service.ErrAccountInactive {
+			apierror.Forbidden(w, "ACCOUNT_INACTIVE", "This account is not active")
+			return
+		}
 		apierror.Internal(w, "RESET_FAILED", "Could not reset password")
 		return
 	}
