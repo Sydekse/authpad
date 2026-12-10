@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"math/rand/v2"
 	"net/http"
+	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 
@@ -62,6 +64,90 @@ func TestOAuthHonorsDisablePublicSignup(t *testing.T) {
 		rec := oauthSignIn(t, h, "github")
 		if got := sessionUser(t, a, rec); got != owner {
 			t.Fatalf("linked account signed in as %s, want %s (status %d %s)", got, owner, rec.Code, rec.Body.String())
+		}
+	})
+}
+
+const oauthStateCookie = "oauth_state"
+
+// oauthStart begins a sign-in in a fresh browser and returns the callback the
+// provider would send that browser to, and the cookies the browser now holds.
+func oauthStart(t *testing.T, h http.Handler, provider string) (string, []*http.Cookie) {
+	t.Helper()
+	start := send(h, http.MethodGet, "/api/v1/auth/oauth/"+provider+"?redirect_uri=https://app.example.com/callback", "", nil)
+	if start.Code != http.StatusFound {
+		t.Fatalf("start %s sign-in = %d %s", provider, start.Code, start.Body.String())
+	}
+	loc, err := url.Parse(start.Header().Get("Location"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	state := url.QueryEscape(loc.Query().Get("state"))
+	return "/api/v1/auth/oauth/" + provider + "/callback?code=provider-code&state=" + state, start.Result().Cookies()
+}
+
+func findCookie(rec *httptest.ResponseRecorder, name string) *http.Cookie {
+	for _, c := range rec.Result().Cookies() {
+		if c.Name == name {
+			return c
+		}
+	}
+	return nil
+}
+
+func TestOAuthCallbackNeedsTheBrowserThatStartedIt(t *testing.T) {
+	a, h, p := newOAuthEnvWith(t, func(c *auth.Config) {
+		c.Session.CookieSecure = true
+		c.Session.CookieDomain = "example.com"
+	})
+	const callbackPath = "/api/v1/auth/oauth/google/callback"
+
+	t.Run("start sets a short-lived cookie scoped to the callback", func(t *testing.T) {
+		start := send(h, http.MethodGet, "/api/v1/auth/oauth/google?redirect_uri=https://app.example.com/callback", "", nil)
+		c := findCookie(start, oauthStateCookie)
+		if c == nil || c.Value == "" {
+			t.Fatalf("start set no %s cookie", oauthStateCookie)
+		}
+		if !c.HttpOnly || c.SameSite != http.SameSiteLaxMode || !c.Secure || c.Domain != "example.com" ||
+			c.Path != callbackPath || c.MaxAge <= 0 || c.MaxAge > 600 {
+			t.Fatalf("%s cookie = %+v", oauthStateCookie, c)
+		}
+	})
+
+	t.Run("callback from another browser is refused without spending the state", func(t *testing.T) {
+		p.googleUser(uuid.NewString(), uniqueEmail(), true)
+		callback, cookies := oauthStart(t, h, "google")
+		forged := send(h, http.MethodGet, callback, "", nil)
+		if got := sessionUser(t, a, forged); got != uuid.Nil {
+			t.Fatalf("a browser that never started sign-in was signed in as %s", got)
+		}
+		if forged.Code != http.StatusBadRequest || !strings.Contains(forged.Body.String(), "OAUTH_FAILED") {
+			t.Fatalf("forged callback = %d %s, want 400 OAUTH_FAILED", forged.Code, forged.Body.String())
+		}
+		if got := sessionUser(t, a, send(h, http.MethodGet, callback, "", cookies)); got == uuid.Nil {
+			t.Fatal("the refused callback spent the state of the browser that started sign-in")
+		}
+	})
+
+	t.Run("callback carrying another sign-in's cookie is refused", func(t *testing.T) {
+		p.googleUser(uuid.NewString(), uniqueEmail(), true)
+		callback, _ := oauthStart(t, h, "google")
+		_, otherCookies := oauthStart(t, h, "google")
+		if got := sessionUser(t, a, send(h, http.MethodGet, callback, "", otherCookies)); got != uuid.Nil {
+			t.Fatalf("a browser in the middle of its own sign-in was signed in as %s", got)
+		}
+	})
+
+	t.Run("callback clears the cookie", func(t *testing.T) {
+		p.googleUser(uuid.NewString(), uniqueEmail(), true)
+		callback, cookies := oauthStart(t, h, "google")
+		rec := send(h, http.MethodGet, callback, "", cookies)
+		if sessionUser(t, a, rec) == uuid.Nil {
+			t.Fatalf("sign-in failed: %d %s", rec.Code, rec.Body.String())
+		}
+		c := findCookie(rec, oauthStateCookie)
+		if c == nil || c.MaxAge >= 0 || c.Path != callbackPath || c.Domain != "example.com" {
+			t.Fatalf("callback did not clear the %s cookie: %+v", oauthStateCookie, c)
 		}
 	})
 }
