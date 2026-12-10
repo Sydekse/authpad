@@ -74,4 +74,4 @@ Set `SERVICE_KEY` and pass `X-Service-Key` header to access IdP user endpoints a
 
 ## IdP authorization
 
-`GET /api/v1/idp/users/{id}` requires: same user, admin role, or valid service key.
+`GET /api/v1/idp/users/{id}` requires: same user, admin role, or valid service key. A session still waiting for its MFA code counts as none of these, here and on `/admin/*`.
