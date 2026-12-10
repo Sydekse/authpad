@@ -60,13 +60,23 @@ func (r *ProfileRepo) Update(ctx context.Context, userID uuid.UUID, name, imageU
 	return err
 }
 
-// Anonymize clears profile data for GDPR deletion.
+// Anonymize clears profile data for GDPR deletion and removes the user's
+// roles, groups and organization memberships. The user lives in the Auth DB,
+// so nothing here has a foreign key to cascade from.
 func (r *ProfileRepo) Anonymize(ctx context.Context, userID uuid.UUID) error {
-	_, err := r.db.Exec(ctx, `
-		UPDATE users_profile SET name = 'Deleted User', image_url = NULL, bio = NULL, metadata = '{}', updated_at = NOW()
-		WHERE user_id = $1
-	`, userID)
-	return err
+	return pgx.BeginFunc(ctx, r.db, func(tx pgx.Tx) error {
+		for _, q := range []string{
+			`DELETE FROM user_roles WHERE user_id = $1`,
+			`DELETE FROM user_groups WHERE user_id = $1`,
+			`DELETE FROM organization_memberships WHERE user_id = $1`,
+			`UPDATE users_profile SET name = 'Deleted User', image_url = NULL, bio = NULL, metadata = '{}', updated_at = NOW() WHERE user_id = $1`,
+		} {
+			if _, err := tx.Exec(ctx, q, userID); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 }
 
 // Delete removes a profile (used for signup rollback).

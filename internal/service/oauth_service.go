@@ -127,9 +127,21 @@ type TokenAndUser struct {
 	MFARequired bool
 }
 
+// activeUser loads userID and fails unless the account may sign in.
+func (s *OAuthService) activeUser(ctx context.Context, userID uuid.UUID) (*auth.UserAuth, error) {
+	u, err := s.userRepo.GetByID(ctx, userID)
+	if err != nil {
+		return nil, err
+	}
+	if err := signInErr(u); err != nil {
+		return nil, err
+	}
+	return u, nil
+}
+
 func (s *OAuthService) finishSession(ctx context.Context, userID uuid.UUID, ipAddress, userAgent string) (*TokenAndUser, error) {
-	if u, err := s.userRepo.GetByID(ctx, userID); err == nil && u != nil && u.Status == "locked" {
-		return nil, ErrAccountLocked
+	if _, err := s.activeUser(ctx, userID); err != nil {
+		return nil, err
 	}
 	needMFA := false
 	if s.mfaSvc != nil {
@@ -196,14 +208,18 @@ func (s *OAuthService) Callback(ctx context.Context, provider, code, state, call
 	// Find existing OAuth link
 	existing, _ := s.oauthRepo.GetByProviderAndAccountID(ctx, provider, providerUserID)
 	if existing != nil {
-		if u, _ := s.userRepo.GetByID(ctx, existing.UserID); u != nil && !u.EmailVerified {
+		u, err := s.activeUser(ctx, existing.UserID)
+		if err != nil {
+			return redirectURI, nil, err
+		}
+		if !u.EmailVerified {
 			_ = s.authSvc.MarkEmailVerified(ctx, existing.UserID)
 		}
 		if s.cfg.Hooks.OnOAuthSignup != nil {
 			roles, _ := s.idpSvc.GetRoleNames(ctx, existing.UserID)
 			if len(roles) == 0 {
 				userEmail := email
-				if u, _ := s.userRepo.GetByID(ctx, existing.UserID); u != nil && u.Email != "" {
+				if u.Email != "" {
 					userEmail = u.Email
 				}
 				if err := s.cfg.Hooks.OnOAuthSignup(ctx, existing.UserID, userEmail, false); err != nil {
@@ -224,6 +240,9 @@ func (s *OAuthService) Callback(ctx context.Context, provider, code, state, call
 		// Whoever registered an unverified address never proved they own it.
 		if !user.EmailVerified {
 			return redirectURI, nil, ErrEmailNotVerified
+		}
+		if err := signInErr(user); err != nil {
+			return redirectURI, nil, err
 		}
 		now := time.Now()
 		oa := &auth.OAuthAccount{

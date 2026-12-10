@@ -49,6 +49,8 @@ Account lock (global admin, `AdminRoleName`):
 
 Host helpers: `LockAccount`, `UnlockAccount`. `SetUserStatus` also accepts `locked`.
 
+Only an `active` account signs in or keeps a session. `SetUserStatus` to `suspended`, `pending_deletion` or `locked` revokes every session, a leftover session of an inactive or deleted account is revoked on its next request, and OAuth refuses such accounts.
+
 Device management:
 
 - `GET /api/v1/account/sessions`
@@ -65,7 +67,7 @@ Device management:
 
 ## GDPR
 
-- `DELETE /api/v1/account` — anonymizes auth user, clears profile, revokes sessions
+- `DELETE /api/v1/account` — anonymizes auth user, clears profile, revokes sessions, and removes the password, OAuth links, MFA factors and recovery codes, reset and verification tokens, global roles, groups and organization memberships
 - `GET /api/v1/account/export` — JSON export of account, profile, roles, sessions, audit logs
 
 ## Service-to-service auth
