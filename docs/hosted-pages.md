@@ -36,9 +36,9 @@ Protected endpoints return `401` with a redirect hint:
 
 ### OAuth
 
-1. Browser hits `GET /api/v1/auth/oauth/google?redirect_uri=https://app.example.com/dashboard`
+1. Browser hits `GET /api/v1/auth/oauth/google?redirect_uri=https://app.example.com/dashboard`, which sets a 10-minute `oauth_state` cookie
 2. User completes provider login
-3. Callback sets session cookie and redirects to `redirect_uri?token=...` (cross-origin) or your `CallbackURL`
+3. Callback refuses a browser without that cookie, so sign-in must finish in the browser that started it; it then sets session cookie and redirects to `redirect_uri?token=...` (cross-origin) or your `CallbackURL`
 
 ### Email verification
 

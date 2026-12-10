@@ -21,6 +21,8 @@ import (
 const (
 	ProviderGoogle = "google"
 	ProviderGitHub = "github"
+
+	OAuthStateTTL = 10 * time.Minute
 )
 
 var (
@@ -67,8 +69,8 @@ func NewOAuthService(cfg *apptypes.AppConfig, authSvc *AuthService, idpSvc *IdPS
 	}
 }
 
-func (s *OAuthService) providerCallbackURL(callbackBaseURL, provider string) string {
-	base := strings.TrimSuffix(callbackBaseURL, "/")
+// CallbackPath is the path the provider sends the browser back to.
+func (s *OAuthService) CallbackPath(provider string) string {
 	api := strings.TrimSuffix(s.cfg.APIBasePath, "/")
 	if api == "" {
 		api = "/api/v1"
@@ -76,7 +78,11 @@ func (s *OAuthService) providerCallbackURL(callbackBaseURL, provider string) str
 	if !strings.HasPrefix(api, "/") {
 		api = "/" + api
 	}
-	return base + api + "/auth/oauth/" + provider + "/callback"
+	return api + "/auth/oauth/" + provider + "/callback"
+}
+
+func (s *OAuthService) providerCallbackURL(callbackBaseURL, provider string) string {
+	return strings.TrimSuffix(callbackBaseURL, "/") + s.CallbackPath(provider)
 }
 
 // AuthURL returns the provider authorization URL and state for the given redirect_uri (frontend URL).
@@ -85,7 +91,7 @@ func (s *OAuthService) AuthURL(ctx context.Context, provider, redirectURI, callb
 	if !security.RedirectAllowed(s.cfg, redirectURI) {
 		return "", "", fmt.Errorf("redirect uri is not allowed")
 	}
-	state, err = s.stateRepo.Create(ctx, redirectURI, 10*time.Minute)
+	state, err = s.stateRepo.Create(ctx, redirectURI, OAuthStateTTL)
 	if err != nil {
 		return "", "", err
 	}
