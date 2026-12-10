@@ -1,0 +1,6 @@
+BEGIN;
+
+ALTER TABLE sessions DROP COLUMN IF EXISTS mfa_attempts;
+ALTER TABLE factors DROP COLUMN IF EXISTS last_used_step;
+
+COMMIT;

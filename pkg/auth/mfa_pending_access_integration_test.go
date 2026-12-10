@@ -48,9 +48,11 @@ func TestMFAPendingSessionCannotUseAdminOrUserAccess(t *testing.T) {
 		t.Fatal("an MFA-pending session granted the admin role")
 	}
 
-	if rec := send(h, http.MethodPost, "/api/v1/auth/mfa/challenge", fmt.Sprintf(`{"code":%q}`, currentCode(t, enroll.Secret)), cookies); rec.Code != http.StatusOK {
-		t.Fatalf("challenge = %d %s", rec.Code, rec.Body.String())
+	challenge := send(h, http.MethodPost, "/api/v1/auth/mfa/challenge", fmt.Sprintf(`{"code":%q}`, nextCode(t, enroll.Secret)), cookies)
+	if challenge.Code != http.StatusOK {
+		t.Fatalf("challenge = %d %s", challenge.Code, challenge.Body.String())
 	}
+	cookies = challenge.Result().Cookies()
 	for _, r := range routes {
 		if rec := send(h, r.method, r.path, r.body, cookies); rec.Code >= 300 {
 			t.Errorf("%s %s after MFA = %d %s", r.method, r.path, rec.Code, rec.Body.String())

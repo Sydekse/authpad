@@ -574,6 +574,19 @@ func (s *AuthService) SetSessionMFAPending(ctx context.Context, sessionID uuid.U
 	return s.sessionRepo.SetMFAPending(ctx, sessionID, pending)
 }
 
+// CountMFAAttempt records one MFA code tried against a live session of userID
+// and returns how many the session has now tried.
+func (s *AuthService) CountMFAAttempt(ctx context.Context, sessionID, userID uuid.UUID) (int, error) {
+	n, ok, err := s.sessionRepo.CountMFAAttempt(ctx, sessionID, userID)
+	if err != nil {
+		return 0, err
+	}
+	if !ok {
+		return 0, ErrSessionNotFound
+	}
+	return n, nil
+}
+
 func (s *AuthService) SetSessionActiveOrganization(ctx context.Context, sessionID uuid.UUID, orgID *uuid.UUID) error {
 	return s.sessionRepo.SetActiveOrganization(ctx, sessionID, orgID)
 }

@@ -255,6 +255,21 @@ func TestRecoveryCodesHave80BitsAndKeyedHashes(t *testing.T) {
 	}
 }
 
+func TestRecoveryCodeFromBeforeKeyedHashesStillWorksOnce(t *testing.T) {
+	a, _ := testAuth(t)
+	h := mounted(a)
+	u := newMFAHTTPUser(t, a, h)
+	sum := sha256.Sum256([]byte("LEGACY42"))
+	execSQL(t, `INSERT INTO mfa_recovery_codes (user_id, code_hash) VALUES ($1, $2)`, u.userID, base64.URLEncoding.EncodeToString(sum[:]))
+
+	if rec := mfaChallenge(h, loginPendingMFA(t, h, u.email), "", "legacy42"); rec.Code != http.StatusOK {
+		t.Fatalf("legacy recovery code rejected: status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if rec := mfaChallenge(h, loginPendingMFA(t, h, u.email), "", "LEGACY42"); rec.Code == http.StatusOK {
+		t.Fatal("a legacy recovery code worked twice")
+	}
+}
+
 func TestAbandonedEnrollmentKeepsRecoveryCodes(t *testing.T) {
 	a, _ := testAuth(t)
 	h := mounted(a)

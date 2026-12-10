@@ -34,11 +34,11 @@ type LoginResult struct {
 }
 
 // TOTPEnrollment is the authenticator secret shown once at enroll time.
+// Recovery codes come from ConfirmTOTP.
 type TOTPEnrollment struct {
-	FactorID      uuid.UUID
-	Secret        string
-	URI           string
-	RecoveryCodes []string
+	FactorID uuid.UUID
+	Secret   string
+	URI      string
 }
 
 // ImportAccountRequest creates a user from an existing password hash.
@@ -177,25 +177,30 @@ func (a *Auth) Login(ctx context.Context, email, password, ip, ua string) (*Logi
 }
 
 // ConfirmTOTP checks an authenticator code and marks that factor verified.
-func (a *Auth) ConfirmTOTP(ctx context.Context, userID, factorID uuid.UUID, code string) error {
+// Confirming a factor replaces the user's recovery codes and returns the new
+// ones, to show once; a factor that was already confirmed returns none.
+func (a *Auth) ConfirmTOTP(ctx context.Context, userID, factorID uuid.UUID, code string) ([]string, error) {
 	if a == nil || a.srv == nil || a.srv.MFASvc == nil {
-		return errors.New("mfa is not initialized")
+		return nil, errors.New("mfa is not initialized")
 	}
 	return a.srv.MFASvc.VerifyTOTP(ctx, userID, factorID, code)
 }
 
 // CompleteMFA verifies a TOTP or recovery code and clears the pending flag.
+// A session may try five codes; the fifth wrong one revokes it and returns
+// ErrMFAAttemptsExceeded.
 func (a *Auth) CompleteMFA(ctx context.Context, sessionID, userID uuid.UUID, code string) error {
 	if a == nil || a.srv == nil || a.srv.MFASvc == nil || a.srv.AuthSvc == nil {
 		return errors.New("mfa is not initialized")
 	}
-	if err := a.srv.MFASvc.VerifyLoginCode(ctx, userID, nil, code); err != nil {
+	if err := a.srv.MFASvc.VerifyLoginChallenge(ctx, sessionID, userID, nil, code); err != nil {
 		return err
 	}
 	return a.srv.AuthSvc.SetSessionMFAPending(ctx, sessionID, false)
 }
 
-// EnrollTOTP starts authenticator enrollment and returns recovery codes.
+// EnrollTOTP starts authenticator enrollment. The factor counts for login,
+// and recovery codes are issued, only once ConfirmTOTP accepts a code.
 func (a *Auth) EnrollTOTP(ctx context.Context, userID uuid.UUID, label string) (*TOTPEnrollment, error) {
 	if a == nil || a.srv == nil || a.srv.MFASvc == nil {
 		return nil, errors.New("mfa is not initialized")
@@ -211,15 +216,10 @@ func (a *Auth) EnrollTOTP(ctx context.Context, userID uuid.UUID, label string) (
 	if err != nil {
 		return nil, err
 	}
-	codes, err := a.srv.MFASvc.GenerateRecoveryCodes(ctx, userID, 8)
-	if err != nil {
-		return nil, err
-	}
 	return &TOTPEnrollment{
-		FactorID:      factorID,
-		Secret:        result.Secret,
-		URI:           result.URI,
-		RecoveryCodes: codes,
+		FactorID: factorID,
+		Secret:   result.Secret,
+		URI:      result.URI,
 	}, nil
 }
 
@@ -264,3 +264,7 @@ func (a *Auth) Membership(ctx context.Context, orgID, userID uuid.UUID) (*Organi
 
 // ErrInvalidCredentials is the password failure from the auth service.
 var ErrInvalidCredentials = service.ErrInvalidCredentials
+
+// ErrMFAAttemptsExceeded means CompleteMFA revoked the session after too many
+// wrong codes; the user must sign in again.
+var ErrMFAAttemptsExceeded = service.ErrMFAAttemptsExceeded

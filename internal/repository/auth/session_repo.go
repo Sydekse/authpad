@@ -109,6 +109,20 @@ func (r *SessionRepo) SetMFAPending(ctx context.Context, id uuid.UUID, pending b
 	return err
 }
 
+// CountMFAAttempt adds one to a live session's MFA attempt count and returns
+// the new count. ok is false when no live session has this id and user.
+func (r *SessionRepo) CountMFAAttempt(ctx context.Context, id, userID uuid.UUID) (n int, ok bool, err error) {
+	err = r.db.QueryRow(ctx, `
+		UPDATE sessions SET mfa_attempts = mfa_attempts + 1
+		WHERE id = $1 AND user_id = $2 AND revoked = false AND expires_at > NOW()
+		RETURNING mfa_attempts
+	`, id, userID).Scan(&n)
+	if err == pgx.ErrNoRows {
+		return 0, false, nil
+	}
+	return n, err == nil, err
+}
+
 func (r *SessionRepo) SetActiveOrganization(ctx context.Context, id uuid.UUID, orgID *uuid.UUID) error {
 	_, err := r.db.Exec(ctx, `UPDATE sessions SET active_organization_id = $1 WHERE id = $2`, orgID, id)
 	return err

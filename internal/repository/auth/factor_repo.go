@@ -69,9 +69,38 @@ func (r *FactorRepo) Delete(ctx context.Context, id, userID uuid.UUID) error {
 	return err
 }
 
-func (r *FactorRepo) MarkVerified(ctx context.Context, id uuid.UUID) error {
-	_, err := r.db.Exec(ctx, `UPDATE factors SET verified = true WHERE id = $1`, id)
-	return err
+// Confirm marks an unconfirmed factor verified and replaces the user's
+// recovery codes with codeHashes, in one transaction. It reports false, and
+// changes nothing, when the factor was already verified.
+func (r *FactorRepo) Confirm(ctx context.Context, id, userID uuid.UUID, codeHashes []string) (bool, error) {
+	confirmed := false
+	err := pgx.BeginFunc(ctx, r.db, func(tx pgx.Tx) error {
+		res, err := tx.Exec(ctx, `UPDATE factors SET verified = true WHERE id = $1 AND user_id = $2 AND verified IS NOT TRUE`, id, userID)
+		if err != nil || res.RowsAffected() == 0 {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `DELETE FROM mfa_recovery_codes WHERE user_id = $1`, userID); err != nil {
+			return err
+		}
+		for _, h := range codeHashes {
+			if _, err := tx.Exec(ctx, `INSERT INTO mfa_recovery_codes (id, user_id, code_hash) VALUES ($1, $2, $3)`, uuid.New(), userID, h); err != nil {
+				return err
+			}
+		}
+		confirmed = true
+		return nil
+	})
+	return confirmed && err == nil, err
+}
+
+// UseTOTPStep records step as the factor's newest accepted TOTP step. It
+// reports false when that step or a later one was already accepted.
+func (r *FactorRepo) UseTOTPStep(ctx context.Context, id uuid.UUID, step int64) (bool, error) {
+	res, err := r.db.Exec(ctx, `UPDATE factors SET last_used_step = $2 WHERE id = $1 AND last_used_step < $2`, id, step)
+	if err != nil {
+		return false, err
+	}
+	return res.RowsAffected() > 0, nil
 }
 
 // SealSecret replaces a legacy plaintext TOTP secret with its sealed form,
@@ -81,17 +110,12 @@ func (r *FactorRepo) SealSecret(ctx context.Context, id uuid.UUID, plaintext, se
 	return err
 }
 
-func (r *FactorRepo) CreateRecoveryCode(ctx context.Context, userID uuid.UUID, codeHash string) error {
-	_, err := r.db.Exec(ctx, `
-		INSERT INTO mfa_recovery_codes (id, user_id, code_hash) VALUES ($1, $2, $3)
-	`, uuid.New(), userID, codeHash)
-	return err
-}
-
-func (r *FactorRepo) UseRecoveryCode(ctx context.Context, userID uuid.UUID, codeHash string) (bool, error) {
+// UseRecoveryCode spends one unused recovery code whose hash is any of
+// codeHashes.
+func (r *FactorRepo) UseRecoveryCode(ctx context.Context, userID uuid.UUID, codeHashes []string) (bool, error) {
 	res, err := r.db.Exec(ctx, `
-		UPDATE mfa_recovery_codes SET used = true WHERE user_id = $1 AND code_hash = $2 AND used = false
-	`, userID, codeHash)
+		UPDATE mfa_recovery_codes SET used = true WHERE user_id = $1 AND code_hash = ANY($2) AND used = false
+	`, userID, codeHashes)
 	if err != nil {
 		return false, err
 	}

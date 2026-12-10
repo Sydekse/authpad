@@ -31,7 +31,7 @@ func TestLoginAcceptsConfirmedTOTPCode(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := a.ConfirmTOTP(ctx, userID, enroll.FactorID, currentCode(t, enroll.Secret)); err != nil {
+	if _, err := a.ConfirmTOTP(ctx, userID, enroll.FactorID, currentCode(t, enroll.Secret)); err != nil {
 		t.Fatalf("confirm enrollment: %v", err)
 	}
 
@@ -42,10 +42,10 @@ func TestLoginAcceptsConfirmedTOTPCode(t *testing.T) {
 	if !login.MFARequired {
 		t.Fatal("login after confirming TOTP must require MFA")
 	}
-	if err := a.CompleteMFA(ctx, login.SessionID, userID, wrongCode(currentCode(t, enroll.Secret))); err == nil {
+	if err := a.CompleteMFA(ctx, login.SessionID, userID, wrongCode(nextCode(t, enroll.Secret))); err == nil {
 		t.Fatal("wrong code completed MFA")
 	}
-	if err := a.CompleteMFA(ctx, login.SessionID, userID, currentCode(t, enroll.Secret)); err != nil {
+	if err := a.CompleteMFA(ctx, login.SessionID, userID, nextCode(t, enroll.Secret)); err != nil {
 		t.Fatalf("valid code rejected: %v", err)
 	}
 }
@@ -62,7 +62,7 @@ func TestLoginRequiresMFAWhenSignCountIsNull(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := a.ConfirmTOTP(ctx, created.UserID, enroll.FactorID, currentCode(t, enroll.Secret)); err != nil {
+	if _, err := a.ConfirmTOTP(ctx, created.UserID, enroll.FactorID, currentCode(t, enroll.Secret)); err != nil {
 		t.Fatal(err)
 	}
 	conn, err := pgx.Connect(ctx, testDSN(t))
@@ -140,7 +140,7 @@ func confirmedTOTPUser(t *testing.T, a *auth.Auth) (string, uuid.UUID, *auth.TOT
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := a.ConfirmTOTP(ctx, created.UserID, enroll.FactorID, currentCode(t, enroll.Secret)); err != nil {
+	if _, err := a.ConfirmTOTP(ctx, created.UserID, enroll.FactorID, currentCode(t, enroll.Secret)); err != nil {
 		t.Fatal(err)
 	}
 	return email, created.UserID, enroll
@@ -244,7 +244,7 @@ func confirmTOTP(t *testing.T, a *auth.Auth, userID uuid.UUID) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := a.ConfirmTOTP(ctx, userID, enroll.FactorID, currentCode(t, enroll.Secret)); err != nil {
+	if _, err := a.ConfirmTOTP(ctx, userID, enroll.FactorID, currentCode(t, enroll.Secret)); err != nil {
 		t.Fatal(err)
 	}
 }

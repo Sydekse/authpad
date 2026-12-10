@@ -40,7 +40,7 @@ Prefer these helpers:
 | `LockAccount` / `UnlockAccount` | Lock an account (revokes sessions) or unlock one that is `locked` |
 | `PlatformInvite` | Invite into an org when the actor is not a member (platform operator) |
 | `SetUserStatus` / `RevokeAllSessions` | Suspend or reactivate an account and drop its sessions |
-| `Login` / `CompleteMFA` / `EnrollTOTP` / `ConfirmTOTP` | Password session, TOTP challenge, authenticator enroll, mark a factor verified |
+| `Login` / `CompleteMFA` / `EnrollTOTP` / `ConfirmTOTP` | Password session, TOTP challenge (5 tries per session, then `ErrMFAAttemptsExceeded` and the session is revoked), authenticator enroll, mark a factor verified (returns its new recovery codes) |
 | `ImportAccount` | Insert a user that already has a bcrypt or argon2id hash |
 
 ## Overlapping routes

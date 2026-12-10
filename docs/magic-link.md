@@ -82,7 +82,7 @@ Failures:
 - Mutating routes that need CSRF accept a validated bearer token without the CSRF header.
 - The app should keep the token server-side (its own cookie or store), not expose it to page scripts.
 
-If the user has MFA, the session is MFA-pending and `mfa_required` is `true`; the token only works for `/auth/mfa/challenge` until it passes, as with the cookie flow.
+If the user has MFA, the session is MFA-pending and `mfa_required` is `true`; the token only works for `/auth/mfa/challenge` until it passes, as with the cookie flow. Passing replaces it: use the `token` from the challenge response.
 
 Audit: `login.success` is written at verify; each exchange writes `magic_link.exchange` (with `is_member`).
 
