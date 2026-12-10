@@ -2,9 +2,11 @@ package auth_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"sync"
 	"testing"
 
@@ -254,5 +256,123 @@ func TestOrgInviteAcceptsKeepMembershipLimitUnderConcurrency(t *testing.T) {
 	n := countRows(t, `SELECT COUNT(*) FROM organization_memberships WHERE user_id = $1 AND status = 'active'`, user)
 	if ok != 1 || n != 1 {
 		t.Errorf("%d concurrent accepts with MaxMembershipsPerUser = 1: %d succeeded, %d active memberships; want 1 and 1", len(tokens), ok, n)
+	}
+}
+
+func switchOrg(t *testing.T, h http.Handler, slug string, cookies []*http.Cookie) {
+	t.Helper()
+	if rec := send(h, http.MethodPost, "/api/v1/session/organization", fmt.Sprintf(`{"slug":%q}`, slug), cookies); rec.Code != http.StatusNoContent {
+		t.Fatalf("switching active organization = %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+// orgClaims returns the organization and org_role a GET endpoint reports.
+func orgClaims(t *testing.T, h http.Handler, path string, cookies []*http.Cookie) (org any, role any, body map[string]any) {
+	t.Helper()
+	rec := send(h, http.MethodGet, path, "", cookies)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET %s = %d %s", path, rec.Code, rec.Body.String())
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	return body["organization"], body["org_role"], body
+}
+
+var orgClaimPaths = []string{"/api/v1/auth/session", "/api/v1/idp/userinfo", "/api/v1/account"}
+
+func TestRemovedMemberSessionsLoseTheOrganization(t *testing.T) {
+	a, h := newOrgSecurityEnv(t, nil)
+	ctx := context.Background()
+	owner, ownerCookies := orgAccount(t, a, uniqueEmail(), true)
+	org := newOrg(t, a, owner)
+	member, memberCookies := orgAccount(t, a, uniqueEmail(), true)
+	if _, err := a.AddOrganizationMember(ctx, org.ID, member, "admin"); err != nil {
+		t.Fatal(err)
+	}
+	switchOrg(t, h, org.Slug, memberCookies)
+	if _, role, _ := orgClaims(t, h, "/api/v1/auth/session", memberCookies); role != "admin" {
+		t.Fatalf("org_role before removal = %v, want admin", role)
+	}
+
+	if rec := send(h, http.MethodDelete, "/api/v1/organizations/"+org.Slug+"/members/"+member.String(), "", ownerCookies); rec.Code != http.StatusNoContent {
+		t.Fatalf("removing member = %d %s", rec.Code, rec.Body.String())
+	}
+	if n := countRows(t, `SELECT COUNT(*) FROM sessions WHERE user_id = $1 AND active_organization_id IS NOT NULL`, member); n != 0 {
+		t.Errorf("%d session(s) of the removed member still have the organization active", n)
+	}
+	req := httptest.NewRequest(http.MethodGet, "/", nil)
+	req.AddCookie(memberCookies[0])
+	id, err := a.IdentityFromRequest(req)
+	if err != nil || id == nil {
+		t.Fatalf("identity of the removed member: %v", err)
+	}
+	if id.ActiveOrganizationID != nil {
+		t.Errorf("identity of the removed member still has active organization %s", id.ActiveOrganizationID)
+	}
+	for _, path := range orgClaimPaths {
+		if org, role, _ := orgClaims(t, h, path, memberCookies); org != nil || role != nil {
+			t.Errorf("GET %s after removal: organization = %v, org_role = %v; want neither", path, org, role)
+		}
+	}
+}
+
+// A session can still point at an organization whose membership ended, for
+// example one removed before sessions were cleared on removal.
+func TestEndedMembershipGivesNoOrganizationClaims(t *testing.T) {
+	a, h := newOrgSecurityEnv(t, func(c *auth.Config) { c.Tenancy.OrgPrivateMetadataKeys = []string{"salary"} })
+	ctx := context.Background()
+	owner, _ := orgAccount(t, a, uniqueEmail(), true)
+	org := newOrg(t, a, owner)
+	member, memberCookies := orgAccount(t, a, uniqueEmail(), true)
+	if _, err := a.AddOrganizationMember(ctx, org.ID, member, "admin"); err != nil {
+		t.Fatal(err)
+	}
+	execSQL(t, `UPDATE users_profile SET metadata = '{"salary": 100}' WHERE user_id = $1`, member)
+	switchOrg(t, h, org.Slug, memberCookies)
+	salary := func() any {
+		_, _, body := orgClaims(t, h, "/api/v1/account", memberCookies)
+		md, _ := body["metadata"].(map[string]any)
+		return md["salary"]
+	}
+	if salary() == nil {
+		t.Fatal("org-private metadata missing while the membership is active")
+	}
+	execSQL(t, `UPDATE organization_memberships SET status = 'removed' WHERE organization_id = $1 AND user_id = $2`, org.ID, member)
+
+	for _, path := range orgClaimPaths {
+		if org, role, _ := orgClaims(t, h, path, memberCookies); org != nil || role != nil {
+			t.Errorf("GET %s with an ended membership: organization = %v, org_role = %v; want neither", path, org, role)
+		}
+	}
+	if salary() != nil {
+		t.Error("GET /api/v1/account with an ended membership returned org-private metadata")
+	}
+}
+
+func TestReAddingRemovedMemberCountsAgainstMembershipLimit(t *testing.T) {
+	a, _ := newOrgSecurityEnv(t, func(c *auth.Config) { c.Tenancy.MaxMembershipsPerUser = 1 })
+	ctx := context.Background()
+	owner, _ := orgAccount(t, a, uniqueEmail(), true)
+	org := newOrg(t, a, owner)
+	user, _ := orgAccount(t, a, uniqueEmail(), true)
+	if _, err := a.AddOrganizationMember(ctx, org.ID, user, "member"); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.RemoveOrgMember(ctx, org.Slug, owner, user); err != nil {
+		t.Fatal(err)
+	}
+	other, err := a.EnsureOrganization(ctx, "lim-"+uuid.NewString()[:8], "Other", uuid.Nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.AddOrganizationMember(ctx, other.ID, user, "member"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.AddOrganizationMember(ctx, org.ID, user, "member"); !errors.Is(err, auth.ErrMembershipLimit) {
+		t.Errorf("re-adding a removed member past MaxMembershipsPerUser = %v, want %v", err, auth.ErrMembershipLimit)
+	}
+	if n := countRows(t, `SELECT COUNT(*) FROM organization_memberships WHERE user_id = $1 AND status = 'active'`, user); n != 1 {
+		t.Errorf("user has %d active memberships, want 1", n)
 	}
 }
