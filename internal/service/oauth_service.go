@@ -23,7 +23,10 @@ const (
 	ProviderGitHub = "github"
 )
 
-var ErrProviderEmailUnverified = errors.New("provider has not verified the email address")
+var (
+	ErrProviderEmailUnverified = errors.New("provider has not verified the email address")
+	ErrPublicSignupDisabled    = errors.New("public signup is disabled")
+)
 
 var (
 	googleAuthURL   = "https://accounts.google.com/o/oauth2/v2/auth"
@@ -280,6 +283,10 @@ func (s *OAuthService) Callback(ctx context.Context, provider, code, state, call
 			return redirectURI, nil, err
 		}
 		return redirectURI, result, nil
+	}
+
+	if s.cfg.DisablePublicSignup {
+		return redirectURI, nil, ErrPublicSignupDisabled
 	}
 
 	// Create new user + profile + oauth link + session

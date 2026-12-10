@@ -248,6 +248,7 @@ type AppConfig struct {
 	APIBasePath string
 	// DisablePublicSignup skips mounting authpad's default POST /auth/signup so a
 	// host application (e.g. Sydek auth-api) can register its own restricted handler.
+	// OAuth and magic-link sign-in then only reach existing accounts.
 	DisablePublicSignup bool
 	// InviteOnlyRoles cannot be self-assigned via POST /account/role.
 	InviteOnlyRoles []string
