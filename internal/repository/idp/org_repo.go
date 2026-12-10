@@ -161,9 +161,15 @@ func (r *OrgRepo) AcceptInvitation(ctx context.Context, id uuid.UUID) error {
 	return nil
 }
 
-func (r *OrgRepo) RevokeInvitation(ctx context.Context, id uuid.UUID) error {
-	_, err := r.db.Exec(ctx, `UPDATE organization_invitations SET revoked_at = NOW() WHERE id = $1 AND accepted_at IS NULL AND revoked_at IS NULL`, id)
-	return err
+func (r *OrgRepo) RevokeInvitation(ctx context.Context, orgID, id uuid.UUID) (int64, error) {
+	tag, err := r.db.Exec(ctx, `
+		UPDATE organization_invitations SET revoked_at = NOW()
+		WHERE id = $1 AND organization_id = $2 AND accepted_at IS NULL AND revoked_at IS NULL
+	`, id, orgID)
+	if err != nil {
+		return 0, err
+	}
+	return tag.RowsAffected(), nil
 }
 
 func (r *OrgRepo) scanOrg(ctx context.Context, q string, arg any) (*idp.Organization, error) {

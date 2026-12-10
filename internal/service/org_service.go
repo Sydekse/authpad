@@ -549,7 +549,14 @@ func (s *OrgService) RevokeInvite(ctx context.Context, slug string, actor, invit
 	if _, err := s.RequireRole(ctx, org.ID, actor, "owner", "admin"); err != nil {
 		return err
 	}
-	return s.repo.RevokeInvitation(ctx, inviteID)
+	n, err := s.repo.RevokeInvitation(ctx, org.ID, inviteID)
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return ErrOrgNotFound
+	}
+	return nil
 }
 
 func (s *OrgService) SwitchActive(ctx context.Context, sessionID, userID, orgID uuid.UUID) error {
