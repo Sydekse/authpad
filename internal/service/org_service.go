@@ -33,6 +33,11 @@ var (
 )
 
 var (
+	ErrAlreadyOrgMember    = errors.New("already a member of this organization")
+	ErrInviteEmailMismatch = errors.New("invitation was sent to a different email address")
+)
+
+var (
 	slugPattern    = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$`)
 	orgRolePattern = regexp.MustCompile(`^[a-z][a-z0-9_]{1,49}$`)
 )
@@ -267,7 +272,7 @@ func (s *OrgService) AddMember(ctx context.Context, orgID, userID uuid.UUID, rol
 	if err != nil {
 		return nil, err
 	}
-	if existing == nil {
+	if existing == nil || existing.Status != "active" {
 		if err := s.checkMembershipLimit(ctx, userID); err != nil {
 			return nil, err
 		}
@@ -336,7 +341,8 @@ func (s *OrgService) ChangeMemberRole(ctx context.Context, slug string, actor, t
 	return s.repo.GetMembership(ctx, org.ID, target)
 }
 
-// RemoveMember ends an active membership. The row stays so the person can be invited again.
+// RemoveMember ends an active membership and unsets the organization on the
+// member's sessions. The row stays so the person can be invited again.
 func (s *OrgService) RemoveMember(ctx context.Context, slug string, actor, target uuid.UUID) error {
 	org, actorM, targetM, owners, err := s.memberChangeContext(ctx, slug, actor, target)
 	if err != nil {
@@ -352,7 +358,7 @@ func (s *OrgService) RemoveMember(ctx context.Context, slug string, actor, targe
 	if n == 0 {
 		return ErrNotOrgMember
 	}
-	return nil
+	return s.auth.ClearActiveOrganization(ctx, target, org.ID)
 }
 
 func (s *OrgService) memberChangeContext(ctx context.Context, slug string, actor, target uuid.UUID) (*idp.Organization, *idp.OrganizationMembership, *idp.OrganizationMembership, int, error) {
@@ -481,7 +487,16 @@ func (s *OrgService) invite(ctx context.Context, slug string, actor *uuid.UUID, 
 	return rawToken, inv, nil
 }
 
+// AcceptInvite joins userID to the invitation's organization. The account's
+// email must be the invited one and verified.
 func (s *OrgService) AcceptInvite(ctx context.Context, rawToken string, userID uuid.UUID) (*idp.Organization, error) {
+	return s.acceptInvite(ctx, rawToken, userID, true)
+}
+
+// acceptInvite skips the verified check only for an account created by the
+// same signup request: it cannot be verified yet, and signup must still match
+// the invited email.
+func (s *OrgService) acceptInvite(ctx context.Context, rawToken string, userID uuid.UUID, requireVerified bool) (*idp.Organization, error) {
 	if !s.enabled() {
 		return nil, ErrTenancyDisabled
 	}
@@ -498,7 +513,7 @@ func (s *OrgService) AcceptInvite(ctx context.Context, rawToken string, userID u
 	if time.Now().After(inv.ExpiresAt) {
 		return nil, ErrInviteInvalid
 	}
-	if err := s.checkMembershipLimit(ctx, userID); err != nil {
+	if err := s.inviteEmailErr(ctx, inv, userID, requireVerified); err != nil {
 		return nil, err
 	}
 	deptID, levelID := extrasFromPayload(inv.Payload)
@@ -520,7 +535,7 @@ func (s *OrgService) AcceptInvite(ctx context.Context, rawToken string, userID u
 			levelID = nil
 		}
 	}
-	if err := s.repo.AddMembership(ctx, &idp.OrganizationMembership{
+	err = s.repo.AcceptInvitation(ctx, inv.ID, &idp.OrganizationMembership{
 		ID:             uuid.New(),
 		OrganizationID: inv.OrganizationID,
 		UserID:         userID,
@@ -529,16 +544,34 @@ func (s *OrgService) AcceptInvite(ctx context.Context, rawToken string, userID u
 		DepartmentID:   deptID,
 		LevelID:        levelID,
 		CreatedAt:      time.Now(),
-	}); err != nil {
-		return nil, err
-	}
-	if err := s.repo.AcceptInvitation(ctx, inv.ID); err != nil {
-		if errors.Is(err, idp_repo.ErrInvitationNotPending) {
-			return nil, ErrInviteUsed
-		}
+	}, s.cfg.Tenancy.MaxMembershipsPerUser)
+	switch {
+	case errors.Is(err, idp_repo.ErrInvitationNotPending):
+		return nil, ErrInviteUsed
+	case errors.Is(err, idp_repo.ErrMembershipActive):
+		return nil, ErrAlreadyOrgMember
+	case errors.Is(err, idp_repo.ErrMembershipLimit):
+		return nil, ErrMembershipLimit
+	case err != nil:
 		return nil, err
 	}
 	return s.repo.GetByID(ctx, inv.OrganizationID)
+}
+
+// inviteEmailErr reports why userID may not accept inv, or nil. An invitation
+// belongs to the address it was sent to.
+func (s *OrgService) inviteEmailErr(ctx context.Context, inv *idp.OrganizationInvitation, userID uuid.UUID, requireVerified bool) error {
+	u, err := s.auth.GetUserByID(ctx, userID)
+	if err != nil {
+		return err
+	}
+	if u == nil || !strings.EqualFold(strings.TrimSpace(u.Email), strings.TrimSpace(inv.Email)) {
+		return ErrInviteEmailMismatch
+	}
+	if requireVerified && !u.EmailVerified {
+		return ErrEmailNotVerified
+	}
+	return nil
 }
 
 func (s *OrgService) RevokeInvite(ctx context.Context, slug string, actor, inviteID uuid.UUID) error {
@@ -549,7 +582,14 @@ func (s *OrgService) RevokeInvite(ctx context.Context, slug string, actor, invit
 	if _, err := s.RequireRole(ctx, org.ID, actor, "owner", "admin"); err != nil {
 		return err
 	}
-	return s.repo.RevokeInvitation(ctx, inviteID)
+	n, err := s.repo.RevokeInvitation(ctx, org.ID, inviteID)
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return ErrOrgNotFound
+	}
+	return nil
 }
 
 func (s *OrgService) SwitchActive(ctx context.Context, sessionID, userID, orgID uuid.UUID) error {
@@ -605,7 +645,7 @@ func (s *OrgService) CompleteOnSignup(ctx context.Context, userID uuid.UUID, org
 	inviteToken = strings.TrimSpace(inviteToken)
 	orgName = strings.TrimSpace(orgName)
 	if inviteToken != "" {
-		org, err := s.AcceptInvite(ctx, inviteToken, userID)
+		org, err := s.acceptInvite(ctx, inviteToken, userID, false)
 		if err != nil {
 			return nil, "", err
 		}
@@ -634,23 +674,25 @@ func (s *OrgService) CompleteOnSignup(ctx context.Context, userID uuid.UUID, org
 	return org, "owner", nil
 }
 
+// ActivePayload describes the session's active organization, or returns nil
+// unless userID is an active member of it.
 func (s *OrgService) ActivePayload(ctx context.Context, userID uuid.UUID, orgID *uuid.UUID) map[string]any {
 	if !s.enabled() || orgID == nil {
 		return nil
 	}
+	m, err := s.RequireMember(ctx, *orgID, userID)
+	if err != nil {
+		return nil
+	}
 	org, err := s.repo.GetByID(ctx, *orgID)
 	if err != nil || org == nil {
-		return map[string]any{"id": orgID.String()}
-	}
-	role := ""
-	if m, err := s.repo.GetMembership(ctx, org.ID, userID); err == nil && m != nil {
-		role = m.Role
+		return nil
 	}
 	return map[string]any{
 		"id":       org.ID.String(),
 		"slug":     org.Slug,
 		"name":     org.Name,
-		"org_role": role,
+		"org_role": m.Role,
 	}
 }
 

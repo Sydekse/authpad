@@ -28,6 +28,11 @@ var (
 	ErrInviteUsed        = service.ErrInviteUsed
 )
 
+var (
+	ErrAlreadyOrgMember    = service.ErrAlreadyOrgMember
+	ErrInviteEmailMismatch = service.ErrInviteEmailMismatch
+)
+
 type (
 	Organization           = idp.Organization
 	OrganizationMembership = idp.OrganizationMembership

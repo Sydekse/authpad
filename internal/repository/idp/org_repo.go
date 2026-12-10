@@ -3,11 +3,17 @@ package idp
 import (
 	"context"
 	"encoding/json"
+	"errors"
 
 	"github.com/Sydekse/authpad/internal/database"
 	"github.com/Sydekse/authpad/internal/domain/idp"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+)
+
+var (
+	ErrMembershipActive = errors.New("membership is already active")
+	ErrMembershipLimit  = errors.New("membership limit reached")
 )
 
 type OrgRepo struct {
@@ -150,20 +156,67 @@ func (r *OrgRepo) GetInvitationByTokenHash(ctx context.Context, tokenHash string
 	return &inv, nil
 }
 
-func (r *OrgRepo) AcceptInvitation(ctx context.Context, id uuid.UUID) error {
-	res, err := r.db.Exec(ctx, `UPDATE organization_invitations SET accepted_at = NOW() WHERE id = $1 AND accepted_at IS NULL AND revoked_at IS NULL`, id)
-	if err != nil {
-		return err
-	}
-	if res.RowsAffected() == 0 {
-		return ErrInvitationNotPending
-	}
-	return nil
+// AcceptInvitation claims a pending invitation and makes m active in one
+// transaction, so a failure changes nothing. maxMemberships <= 0 means no
+// limit. It returns ErrInvitationNotPending, ErrMembershipActive or
+// ErrMembershipLimit when the invitation cannot be accepted.
+func (r *OrgRepo) AcceptInvitation(ctx context.Context, invitationID uuid.UUID, m *idp.OrganizationMembership, maxMemberships int) error {
+	return pgx.BeginFunc(ctx, r.db, func(tx pgx.Tx) error {
+		// One user's joins run one at a time, so the count below holds until commit.
+		if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, m.UserID.String()); err != nil {
+			return err
+		}
+		tag, err := tx.Exec(ctx, `
+			UPDATE organization_invitations SET accepted_at = NOW()
+			WHERE id = $1 AND organization_id = $2 AND accepted_at IS NULL AND revoked_at IS NULL AND expires_at > NOW()
+		`, invitationID, m.OrganizationID)
+		if err != nil {
+			return err
+		}
+		if tag.RowsAffected() == 0 {
+			return ErrInvitationNotPending
+		}
+		if maxMemberships > 0 {
+			var n int
+			if err := tx.QueryRow(ctx, `
+				SELECT COUNT(*) FROM organization_memberships
+				WHERE user_id = $1 AND status = 'active' AND organization_id <> $2
+			`, m.UserID, m.OrganizationID).Scan(&n); err != nil {
+				return err
+			}
+			if n >= maxMemberships {
+				return ErrMembershipLimit
+			}
+		}
+		tag, err = tx.Exec(ctx, `
+			INSERT INTO organization_memberships (id, organization_id, user_id, role, status, department_id, level_id, created_at)
+			VALUES ($1, $2, $3, $4, 'active', $5, $6, $7)
+			ON CONFLICT (organization_id, user_id) DO UPDATE SET
+				role = EXCLUDED.role,
+				status = EXCLUDED.status,
+				department_id = COALESCE(EXCLUDED.department_id, organization_memberships.department_id),
+				level_id = COALESCE(EXCLUDED.level_id, organization_memberships.level_id)
+			WHERE organization_memberships.status <> 'active'
+		`, m.ID, m.OrganizationID, m.UserID, m.Role, m.DepartmentID, m.LevelID, m.CreatedAt)
+		if err != nil {
+			return err
+		}
+		if tag.RowsAffected() == 0 {
+			return ErrMembershipActive
+		}
+		return nil
+	})
 }
 
-func (r *OrgRepo) RevokeInvitation(ctx context.Context, id uuid.UUID) error {
-	_, err := r.db.Exec(ctx, `UPDATE organization_invitations SET revoked_at = NOW() WHERE id = $1 AND accepted_at IS NULL AND revoked_at IS NULL`, id)
-	return err
+func (r *OrgRepo) RevokeInvitation(ctx context.Context, orgID, id uuid.UUID) (int64, error) {
+	tag, err := r.db.Exec(ctx, `
+		UPDATE organization_invitations SET revoked_at = NOW()
+		WHERE id = $1 AND organization_id = $2 AND accepted_at IS NULL AND revoked_at IS NULL
+	`, id, orgID)
+	if err != nil {
+		return 0, err
+	}
+	return tag.RowsAffected(), nil
 }
 
 func (r *OrgRepo) scanOrg(ctx context.Context, q string, arg any) (*idp.Organization, error) {

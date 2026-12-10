@@ -589,6 +589,11 @@ func (s *AuthService) SetSessionActiveOrganization(ctx context.Context, sessionI
 	return s.sessionRepo.SetActiveOrganization(ctx, sessionID, orgID)
 }
 
+// ClearActiveOrganization unsets orgID on every session of userID that has it active.
+func (s *AuthService) ClearActiveOrganization(ctx context.Context, userID, orgID uuid.UUID) error {
+	return s.sessionRepo.ClearActiveOrganization(ctx, userID, orgID)
+}
+
 func (s *AuthService) PasswordService() *security.PasswordService {
 	return s.password
 }
