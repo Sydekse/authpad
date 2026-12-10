@@ -74,6 +74,13 @@ func (r *FactorRepo) MarkVerified(ctx context.Context, id uuid.UUID) error {
 	return err
 }
 
+// SealSecret replaces a legacy plaintext TOTP secret with its sealed form,
+// unless the row has changed since it was read.
+func (r *FactorRepo) SealSecret(ctx context.Context, id uuid.UUID, plaintext, sealed string) error {
+	_, err := r.db.Exec(ctx, `UPDATE factors SET secret_enc = $1 WHERE id = $2 AND secret_enc = $3`, sealed, id, plaintext)
+	return err
+}
+
 func (r *FactorRepo) CreateRecoveryCode(ctx context.Context, userID uuid.UUID, codeHash string) error {
 	_, err := r.db.Exec(ctx, `
 		INSERT INTO mfa_recovery_codes (id, user_id, code_hash) VALUES ($1, $2, $3)

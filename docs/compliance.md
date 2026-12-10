@@ -61,6 +61,7 @@ Device management:
 
 - List factors: `GET /api/v1/auth/mfa`
 - TOTP: `POST /api/v1/auth/mfa/enroll`, `POST /api/v1/auth/mfa/verify`
+- TOTP secrets are stored encrypted (AES-256-GCM, key derived from `SESSION_SECRET` with HKDF-SHA256). A secret stored in plaintext by an older release still works and is encrypted the next time it accepts a code
 - WebAuthn (simplified): register begin/finish endpoints
 - Recovery codes generated on TOTP enroll
 - Remove factor: `DELETE /api/v1/auth/mfa/{id}`

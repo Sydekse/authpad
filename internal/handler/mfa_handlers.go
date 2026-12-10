@@ -2,6 +2,7 @@ package handler
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strings"
 
@@ -54,6 +55,10 @@ func (h *MFAHandlers) EnrollTOTP(w http.ResponseWriter, r *http.Request) {
 		body.Label = "Authenticator"
 	}
 	result, err := h.MFA.EnrollTOTP(r.Context(), *userID, body.Label)
+	if errors.Is(err, service.ErrMFANotConfigured) {
+		apierror.WriteJSON(w, http.StatusServiceUnavailable, "MFA_NOT_CONFIGURED", "TOTP MFA is not configured on this server")
+		return
+	}
 	if err != nil {
 		apierror.Internal(w, "MFA_ENROLL_FAILED", "Could not enroll TOTP")
 		return

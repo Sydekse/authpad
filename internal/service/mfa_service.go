@@ -19,20 +19,25 @@ import (
 
 var ErrMFARequired = errors.New("mfa verification required")
 var ErrMFAInvalid = errors.New("invalid mfa code")
+var ErrMFANotConfigured = errors.New("totp mfa needs Security.SessionSecret to encrypt secrets")
 
 type MFAService struct {
 	factorRepo *auth_repo.FactorRepo
 	authSvc    *AuthService
 	auditSvc   *AuditService
-	secret     string
-	issuer     string
+	// totpKey seals TOTP secrets in factors.secret_enc. It is nil when
+	// SessionSecret is empty (allowed outside production); enrollment is then
+	// refused.
+	totpKey []byte
+	issuer  string
 }
 
 func NewMFAService(factorRepo *auth_repo.FactorRepo, authSvc *AuthService, auditSvc *AuditService, sessionSecret, issuer string) *MFAService {
 	if strings.TrimSpace(issuer) == "" {
 		issuer = "Sydek Auth"
 	}
-	return &MFAService{factorRepo: factorRepo, authSvc: authSvc, auditSvc: auditSvc, secret: sessionSecret, issuer: issuer}
+	totpKey, _ := security.DeriveKey(sessionSecret, "authpad/mfa/totp-secret/v1")
+	return &MFAService{factorRepo: factorRepo, authSvc: authSvc, auditSvc: auditSvc, totpKey: totpKey, issuer: issuer}
 }
 
 type TOTPEnrollResult struct {
@@ -42,6 +47,9 @@ type TOTPEnrollResult struct {
 }
 
 func (s *MFAService) EnrollTOTP(ctx context.Context, userID uuid.UUID, label string) (*TOTPEnrollResult, error) {
+	if s.totpKey == nil {
+		return nil, ErrMFANotConfigured
+	}
 	accountName := strings.TrimSpace(label)
 	if accountName == "" {
 		accountName = "account"
@@ -54,11 +62,15 @@ func (s *MFAService) EnrollTOTP(ctx context.Context, userID uuid.UUID, label str
 		return nil, err
 	}
 	factorID := uuid.New()
+	sealed, err := security.Seal(s.totpKey, key.Secret(), factorID.String())
+	if err != nil {
+		return nil, err
+	}
 	f := &auth.Factor{
 		ID:         factorID,
 		UserID:     userID,
 		FactorType: "totp",
-		SecretEnc:  key.Secret(),
+		SecretEnc:  sealed,
 		Label:      label,
 		Verified:   false,
 		CreatedAt:  time.Now(),
@@ -78,7 +90,7 @@ func (s *MFAService) VerifyTOTP(ctx context.Context, userID uuid.UUID, factorID 
 	if err != nil || f == nil || f.UserID != userID || f.FactorType != "totp" {
 		return ErrMFAInvalid
 	}
-	if !totp.Validate(code, f.SecretEnc) {
+	if ok, err := s.checkTOTP(ctx, f, code); err != nil || !ok {
 		return ErrMFAInvalid
 	}
 	if !f.Verified {
@@ -90,6 +102,28 @@ func (s *MFAService) VerifyTOTP(ctx context.Context, userID uuid.UUID, factorID 
 		}
 	}
 	return nil
+}
+
+// checkTOTP reports whether code is valid for the TOTP factor f. Rows written
+// before secrets were encrypted hold the base32 secret itself; a valid code
+// seals it. Sealing is best effort: the next valid code tries again.
+func (s *MFAService) checkTOTP(ctx context.Context, f *auth.Factor, code string) (bool, error) {
+	secret, legacy := f.SecretEnc, !security.IsSealed(f.SecretEnc)
+	if !legacy {
+		var err error
+		if secret, err = security.Open(s.totpKey, f.SecretEnc, f.ID.String()); err != nil {
+			return false, err
+		}
+	}
+	if !totp.Validate(code, secret) {
+		return false, nil
+	}
+	if legacy && s.totpKey != nil {
+		if sealed, err := security.Seal(s.totpKey, secret, f.ID.String()); err == nil {
+			_ = s.factorRepo.SealSecret(ctx, f.ID, secret, sealed)
+		}
+	}
+	return true, nil
 }
 
 func (s *MFAService) DeleteFactor(ctx context.Context, userID, factorID uuid.UUID) error {
@@ -174,7 +208,7 @@ func (s *MFAService) VerifyLoginCode(ctx context.Context, userID uuid.UUID, fact
 		}
 		for _, f := range factors {
 			if f.Verified && f.FactorType == "totp" {
-				if totp.Validate(code, f.SecretEnc) {
+				if ok, _ := s.checkTOTP(ctx, &f, code); ok {
 					return nil
 				}
 			}
