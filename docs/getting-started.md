@@ -122,4 +122,6 @@ r.Post("/api/v1/auth/signup", mySignup)
 a.Mount(r, "/api/v1")
 ```
 
+Google/GitHub OAuth and magic links then sign in only existing accounts; they no longer create one.
+
 Use `a.CreateAccount` and `a.AssignRole` in `mySignup`. If the signup form includes a company, call `CreateOrganization` then `SwitchActiveOrganization`. Overlapping host routes should be listed in `cfg.SkipHTTPPaths` (for example `"/admin/roles"`).

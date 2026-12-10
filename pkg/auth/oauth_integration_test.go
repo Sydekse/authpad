@@ -79,7 +79,7 @@ func oauthSignIn(t *testing.T, h http.Handler, provider string) *httptest.Respon
 		t.Fatal(err)
 	}
 	state := url.QueryEscape(loc.Query().Get("state"))
-	return send(h, http.MethodGet, "/api/v1/auth/oauth/"+provider+"/callback?code=provider-code&state="+state, "", nil)
+	return send(h, http.MethodGet, "/api/v1/auth/oauth/"+provider+"/callback?code=provider-code&state="+state, "", start.Result().Cookies())
 }
 
 // sessionUser returns the user rec signed in, or uuid.Nil when it set no live session.
