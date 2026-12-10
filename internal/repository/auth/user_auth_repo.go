@@ -91,13 +91,30 @@ func (r *UserAuthRepo) SetEmailVerified(ctx context.Context, id uuid.UUID) error
 	return err
 }
 
-// Anonymize soft-deletes and anonymizes a user record.
+// Anonymize soft-deletes and anonymizes a user record. The row is kept, so ON
+// DELETE CASCADE never fires: the same transaction revokes the user's sessions
+// and removes everything that could sign them in again.
 func (r *UserAuthRepo) Anonymize(ctx context.Context, id uuid.UUID) error {
-	_, err := r.db.Exec(ctx, `
-		UPDATE users_auth SET email = $1, status = 'deleted', deleted_at = NOW(), updated_at = NOW()
-		WHERE id = $2
-	`, "deleted+"+id.String()+"@anonymous.local", id)
-	return err
+	return pgx.BeginFunc(ctx, r.db, func(tx pgx.Tx) error {
+		for _, q := range []string{
+			`UPDATE sessions SET revoked = true WHERE user_id = $1`,
+			`DELETE FROM credentials WHERE user_id = $1`,
+			`DELETE FROM oauth_accounts WHERE user_id = $1`,
+			`DELETE FROM factors WHERE user_id = $1`,
+			`DELETE FROM mfa_recovery_codes WHERE user_id = $1`,
+			`DELETE FROM password_reset_tokens WHERE user_id = $1`,
+			`DELETE FROM email_verification_tokens WHERE user_id = $1`,
+		} {
+			if _, err := tx.Exec(ctx, q, id); err != nil {
+				return err
+			}
+		}
+		_, err := tx.Exec(ctx, `
+			UPDATE users_auth SET email = $1, status = 'deleted', deleted_at = NOW(), updated_at = NOW()
+			WHERE id = $2
+		`, "deleted+"+id.String()+"@anonymous.local", id)
+		return err
+	})
 }
 
 // Delete removes a user row (used for signup rollback).

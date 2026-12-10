@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/Sydekse/authpad/pkg/auth"
@@ -15,6 +16,11 @@ import (
 )
 
 func testAuth(t *testing.T) (*auth.Auth, auth.Config) {
+	t.Helper()
+	return testAuthWith(t, nil)
+}
+
+func testAuthWith(t *testing.T, tweak func(*auth.Config)) (*auth.Auth, auth.Config) {
 	t.Helper()
 	dsn := testDSN(t)
 	ctx := context.Background()
@@ -31,6 +37,9 @@ func testAuth(t *testing.T) (*auth.Auth, auth.Config) {
 	cfg.Security.RateLimitRPM = 0
 	cfg.Security.SessionSecret = "integration-test-session-secret-32chars"
 	cfg.OAuth.AllowedRedirects = []string{"https://app.example.com/callback"}
+	if tweak != nil {
+		tweak(&cfg)
+	}
 	a, err := auth.New(cfg)
 	if err != nil {
 		t.Fatal(err)
@@ -43,6 +52,22 @@ func mounted(a *auth.Auth) http.Handler {
 	r := chi.NewRouter()
 	a.Mount(r, "/api/v1")
 	return r
+}
+
+// send makes a JSON request carrying cookies and a matching CSRF pair.
+func send(h http.Handler, method, path, body string, cookies []*http.Cookie) *httptest.ResponseRecorder {
+	req := httptest.NewRequest(method, path, strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	for _, c := range cookies {
+		if c.Name != "csrf_token" {
+			req.AddCookie(c)
+		}
+	}
+	req.AddCookie(&http.Cookie{Name: "csrf_token", Value: "test-csrf"})
+	req.Header.Set("X-CSRF-Token", "test-csrf")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	return rec
 }
 
 func TestLoginRequiresCSRF(t *testing.T) {

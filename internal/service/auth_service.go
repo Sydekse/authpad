@@ -133,13 +133,35 @@ func (s *AuthService) SetStaffFunc(fn StaffFunc) {
 }
 
 // SetStatus sets users_auth.status. Allowed: active, suspended, pending_deletion, locked.
+// Any status but active also revokes every session of the user.
 func (s *AuthService) SetStatus(ctx context.Context, userID uuid.UUID, status string) error {
 	switch status {
 	case "active", "suspended", "pending_deletion", "locked":
 	default:
 		return fmt.Errorf("invalid status %q", status)
 	}
-	return s.userRepo.UpdateStatus(ctx, userID, status, nil)
+	if err := s.userRepo.UpdateStatus(ctx, userID, status, nil); err != nil {
+		return err
+	}
+	if status == "active" {
+		return nil
+	}
+	_, err := s.sessionRepo.RevokeAllForUser(ctx, userID)
+	return err
+}
+
+// signInErr reports why u may not sign in or keep a session, or nil when it is active.
+func signInErr(u *auth.UserAuth) error {
+	switch {
+	case u == nil:
+		return ErrUserNotFound
+	case u.Status == "active":
+		return nil
+	case u.Status == "locked":
+		return ErrAccountLocked
+	default:
+		return ErrAccountInactive
+	}
 }
 
 // LockUser marks the account locked and revokes every session.
@@ -151,11 +173,7 @@ func (s *AuthService) LockUser(ctx context.Context, userID uuid.UUID) error {
 	if u == nil || u.DeletedAt != nil {
 		return ErrUserNotFound
 	}
-	if err := s.SetStatus(ctx, userID, "locked"); err != nil {
-		return err
-	}
-	_, err = s.RevokeAllSessionsForUser(ctx, userID)
-	return err
+	return s.SetStatus(ctx, userID, "locked")
 }
 
 // UnlockUser returns a locked account to active. It does not clear suspension.
@@ -311,9 +329,16 @@ func (s *AuthService) GetSessionByToken(ctx context.Context, token string) (*aut
 	if sess == nil {
 		return nil, ErrSessionNotFound
 	}
-	if u, err := s.userRepo.GetByID(ctx, sess.UserID); err == nil && u != nil && u.Status == "locked" {
+	u, err := s.userRepo.GetByID(ctx, sess.UserID)
+	if err != nil {
+		return nil, err
+	}
+	if err := signInErr(u); err != nil {
 		_ = s.sessionRepo.RevokeByID(ctx, sess.ID)
-		return nil, ErrAccountLocked
+		if errors.Is(err, ErrAccountLocked) {
+			return nil, err
+		}
+		return nil, ErrSessionNotFound
 	}
 	// Remember-me sessions (≈30d lifetime) ignore the normal idle timeout.
 	// Staff sessions still use StaffIdleTimeout.
@@ -537,8 +562,6 @@ func (s *AuthService) VerifyEmail(ctx context.Context, rawToken string) error {
 }
 
 func (s *AuthService) DeleteUserAuth(ctx context.Context, userID uuid.UUID) error {
-	_, _ = s.sessionRepo.RevokeAllForUser(ctx, userID)
-	_ = s.credRepo.DeleteByUserID(ctx, userID)
 	return s.userRepo.Anonymize(ctx, userID)
 }
 

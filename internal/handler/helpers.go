@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/Sydekse/authpad/internal/apptypes"
+	"github.com/Sydekse/authpad/internal/domain/auth"
 	"github.com/Sydekse/authpad/internal/security"
 	"github.com/Sydekse/authpad/internal/service"
 	"github.com/Sydekse/authpad/pkg/apierror"
@@ -176,16 +177,26 @@ func isServiceAuthorized(r *http.Request, cfg *apptypes.AppConfig) bool {
 	return false
 }
 
+// fullSession returns the caller's session, or nil when there is none or it
+// still owes an MFA code.
+func fullSession(r *http.Request, cfg *apptypes.AppConfig, authSvc *service.AuthService) *auth.Session {
+	token := getSessionToken(r, cfg)
+	if token == "" {
+		return nil
+	}
+	sess, err := authSvc.GetSessionByToken(r.Context(), token)
+	if err != nil || sess == nil || sess.MFAPending {
+		return nil
+	}
+	return sess
+}
+
 func canAccessUser(r *http.Request, cfg *apptypes.AppConfig, authSvc *service.AuthService, idpSvc *service.IdPService, target uuid.UUID) bool {
 	if isServiceAuthorized(r, cfg) {
 		return true
 	}
-	token := getSessionToken(r, cfg)
-	if token == "" {
-		return false
-	}
-	sess, err := authSvc.GetSessionByToken(r.Context(), token)
-	if err != nil || sess == nil {
+	sess := fullSession(r, cfg, authSvc)
+	if sess == nil {
 		return false
 	}
 	if sess.UserID == target {
@@ -202,12 +213,8 @@ func isAdmin(r *http.Request, cfg *apptypes.AppConfig, authSvc *service.AuthServ
 	if isServiceAuthorized(r, cfg) {
 		return uuid.Nil, true
 	}
-	token := getSessionToken(r, cfg)
-	if token == "" {
-		return uuid.Nil, false
-	}
-	sess, err := authSvc.GetSessionByToken(r.Context(), token)
-	if err != nil || sess == nil || idpSvc == nil {
+	sess := fullSession(r, cfg, authSvc)
+	if sess == nil || idpSvc == nil {
 		return uuid.Nil, false
 	}
 	ok, _ := idpSvc.HasRole(r.Context(), sess.UserID, cfg.Security.AdminRoleName)

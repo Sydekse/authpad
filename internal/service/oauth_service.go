@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -21,6 +22,8 @@ const (
 	ProviderGoogle = "google"
 	ProviderGitHub = "github"
 )
+
+var ErrProviderEmailUnverified = errors.New("provider has not verified the email address")
 
 var (
 	googleAuthURL   = "https://accounts.google.com/o/oauth2/v2/auth"
@@ -124,9 +127,21 @@ type TokenAndUser struct {
 	MFARequired bool
 }
 
+// activeUser loads userID and fails unless the account may sign in.
+func (s *OAuthService) activeUser(ctx context.Context, userID uuid.UUID) (*auth.UserAuth, error) {
+	u, err := s.userRepo.GetByID(ctx, userID)
+	if err != nil {
+		return nil, err
+	}
+	if err := signInErr(u); err != nil {
+		return nil, err
+	}
+	return u, nil
+}
+
 func (s *OAuthService) finishSession(ctx context.Context, userID uuid.UUID, ipAddress, userAgent string) (*TokenAndUser, error) {
-	if u, err := s.userRepo.GetByID(ctx, userID); err == nil && u != nil && u.Status == "locked" {
-		return nil, ErrAccountLocked
+	if _, err := s.activeUser(ctx, userID); err != nil {
+		return nil, err
 	}
 	needMFA := false
 	if s.mfaSvc != nil {
@@ -193,14 +208,18 @@ func (s *OAuthService) Callback(ctx context.Context, provider, code, state, call
 	// Find existing OAuth link
 	existing, _ := s.oauthRepo.GetByProviderAndAccountID(ctx, provider, providerUserID)
 	if existing != nil {
-		if u, _ := s.userRepo.GetByID(ctx, existing.UserID); u != nil && !u.EmailVerified {
+		u, err := s.activeUser(ctx, existing.UserID)
+		if err != nil {
+			return redirectURI, nil, err
+		}
+		if !u.EmailVerified {
 			_ = s.authSvc.MarkEmailVerified(ctx, existing.UserID)
 		}
 		if s.cfg.Hooks.OnOAuthSignup != nil {
 			roles, _ := s.idpSvc.GetRoleNames(ctx, existing.UserID)
 			if len(roles) == 0 {
 				userEmail := email
-				if u, _ := s.userRepo.GetByID(ctx, existing.UserID); u != nil && u.Email != "" {
+				if u.Email != "" {
 					userEmail = u.Email
 				}
 				if err := s.cfg.Hooks.OnOAuthSignup(ctx, existing.UserID, userEmail, false); err != nil {
@@ -218,6 +237,13 @@ func (s *OAuthService) Callback(ctx context.Context, provider, code, state, call
 	// Find existing user by email and link
 	user, _ := s.userRepo.GetByEmail(ctx, email)
 	if user != nil {
+		// Whoever registered an unverified address never proved they own it.
+		if !user.EmailVerified {
+			return redirectURI, nil, ErrEmailNotVerified
+		}
+		if err := signInErr(user); err != nil {
+			return redirectURI, nil, err
+		}
 		now := time.Now()
 		oa := &auth.OAuthAccount{
 			ID:                uuid.New(),
@@ -248,10 +274,6 @@ func (s *OAuthService) Callback(ctx context.Context, provider, code, state, call
 			if err := s.cfg.Hooks.OnOAuthSignup(ctx, user.ID, email, false); err != nil {
 				return redirectURI, nil, err
 			}
-		}
-		// Returning OAuth users have proven email ownership via the provider.
-		if !user.EmailVerified {
-			_ = s.authSvc.MarkEmailVerified(ctx, user.ID)
 		}
 		result, err := s.finishSession(ctx, user.ID, ipAddress, userAgent)
 		if err != nil {
@@ -362,13 +384,17 @@ func (s *OAuthService) fetchGoogleUser(ctx context.Context, accessToken string) 
 		return "", "", "", "", fmt.Errorf("google userinfo: %s", string(body))
 	}
 	var u struct {
-		ID      string `json:"id"`
-		Email   string `json:"email"`
-		Name    string `json:"name"`
-		Picture string `json:"picture"`
+		ID            string `json:"id"`
+		Email         string `json:"email"`
+		VerifiedEmail bool   `json:"verified_email"`
+		Name          string `json:"name"`
+		Picture       string `json:"picture"`
 	}
 	if err := json.Unmarshal(body, &u); err != nil {
 		return "", "", "", "", err
+	}
+	if !u.VerifiedEmail {
+		return "", "", "", "", ErrProviderEmailUnverified
 	}
 	return u.ID, u.Email, u.Name, u.Picture, nil
 }
@@ -417,7 +443,6 @@ func (s *OAuthService) fetchGitHubUser(ctx context.Context, accessToken string) 
 		ID     int    `json:"id"`
 		Login  string `json:"login"`
 		Name   string `json:"name"`
-		Email  string `json:"email"`
 		Avatar string `json:"avatar_url"`
 	}
 	if err := json.Unmarshal(body, &u); err != nil {
@@ -429,13 +454,17 @@ func (s *OAuthService) fetchGitHubUser(ctx context.Context, accessToken string) 
 		name = u.Login
 	}
 	imageURL = u.Avatar
-	if u.Email == "" {
-		u.Email, _ = s.fetchGitHubPrimaryEmail(ctx, accessToken)
+	// The /user email says nothing about verification, so only /user/emails is used.
+	email, err = s.fetchGitHubVerifiedEmail(ctx, accessToken)
+	if err != nil {
+		return "", "", "", "", err
 	}
-	return idStr, u.Email, name, imageURL, nil
+	return idStr, email, name, imageURL, nil
 }
 
-func (s *OAuthService) fetchGitHubPrimaryEmail(ctx context.Context, accessToken string) (string, error) {
+// fetchGitHubVerifiedEmail returns the primary address when GitHub has verified
+// it, otherwise the first verified one.
+func (s *OAuthService) fetchGitHubVerifiedEmail(ctx context.Context, accessToken string) (string, error) {
 	req, _ := http.NewRequestWithContext(ctx, "GET", githubEmailsURL, nil)
 	req.Header.Set("Authorization", "Bearer "+accessToken)
 	req.Header.Set("Accept", "application/vnd.github.v3+json")
@@ -449,19 +478,27 @@ func (s *OAuthService) fetchGitHubPrimaryEmail(ctx context.Context, accessToken 
 		return "", fmt.Errorf("github emails: %s", string(body))
 	}
 	var list []struct {
-		Email   string `json:"email"`
-		Primary bool   `json:"primary"`
+		Email    string `json:"email"`
+		Primary  bool   `json:"primary"`
+		Verified bool   `json:"verified"`
 	}
 	if err := json.Unmarshal(body, &list); err != nil {
 		return "", err
 	}
+	verified := ""
 	for _, e := range list {
+		if !e.Verified || e.Email == "" {
+			continue
+		}
 		if e.Primary {
 			return e.Email, nil
 		}
+		if verified == "" {
+			verified = e.Email
+		}
 	}
-	if len(list) > 0 {
-		return list[0].Email, nil
+	if verified == "" {
+		return "", ErrProviderEmailUnverified
 	}
-	return "", nil
+	return verified, nil
 }
