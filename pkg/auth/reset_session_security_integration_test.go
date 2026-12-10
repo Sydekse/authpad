@@ -2,6 +2,7 @@ package auth_test
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -251,5 +252,80 @@ func TestPasswordResetTokenIsSingleUseUnderConcurrency(t *testing.T) {
 	}
 	if succeeded != 1 {
 		t.Fatalf("%d of %d concurrent resets with one token succeeded, want 1 (codes %v)", succeeded, n, codes)
+	}
+}
+
+func sessionBody(t *testing.T, rec *httptest.ResponseRecorder) map[string]any {
+	t.Helper()
+	if rec.Code != http.StatusOK {
+		t.Fatalf("session = %d %s", rec.Code, rec.Body.String())
+	}
+	var body map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	return body
+}
+
+// Script on the page cannot read an HttpOnly cookie; /auth/session must not hand it over.
+func TestSessionCheckKeepsCookieTokenOutOfBody(t *testing.T) {
+	e := newResetEnv(t)
+	email, _ := e.account(t)
+	cookie := sessionCookieOf(t, e.login(email, "password1"))
+
+	rec := e.do(http.MethodGet, "/api/v1/auth/session", "", withCookie(cookie))
+	body := sessionBody(t, rec)
+	if _, ok := body["token"]; ok {
+		t.Fatalf("cookie caller got a token field: %s", rec.Body.String())
+	}
+	if strings.Contains(rec.Body.String(), cookie.Value) {
+		t.Fatal("cookie session token appears in the response body")
+	}
+	if body["valid"] != true {
+		t.Fatalf("session should still be valid: %s", rec.Body.String())
+	}
+}
+
+func TestSessionCheckReturnsTokenToBearerCaller(t *testing.T) {
+	e := newResetEnv(t)
+	_, acct := e.account(t)
+	body := sessionBody(t, e.do(http.MethodGet, "/api/v1/auth/session", "", withBearer(acct.Token)))
+	if body["token"] != acct.Token {
+		t.Fatalf("bearer caller token = %v, want its own token", body["token"])
+	}
+}
+
+func TestAuthResponsesAreNotCacheable(t *testing.T) {
+	e := newResetEnv(t)
+	email, acct := e.account(t)
+	cookie := sessionCookieOf(t, e.login(email, "password1"))
+
+	cases := []struct {
+		name, method, path, body string
+		auth                     func(*http.Request)
+		want                     int
+	}{
+		{"session via cookie", http.MethodGet, "/api/v1/auth/session", "", withCookie(cookie), http.StatusOK},
+		{"session via bearer", http.MethodGet, "/api/v1/auth/session", "", withBearer(acct.Token), http.StatusOK},
+		{"session without auth", http.MethodGet, "/api/v1/auth/session", "", nil, http.StatusUnauthorized},
+		{"login", http.MethodPost, "/api/v1/auth/login", fmt.Sprintf(`{"email":%q,"password":"password1"}`, email), nil, http.StatusOK},
+		{"reset request", http.MethodPost, "/api/v1/auth/password/reset-request", fmt.Sprintf(`{"email":%q}`, email), nil, http.StatusOK},
+		{"mfa factors", http.MethodGet, "/api/v1/auth/mfa", "", withCookie(cookie), http.StatusOK},
+		{"account", http.MethodGet, "/api/v1/account", "", withCookie(cookie), http.StatusOK},
+		{"account sessions", http.MethodGet, "/api/v1/account/sessions", "", withCookie(cookie), http.StatusOK},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := e.do(tc.method, tc.path, tc.body, tc.auth)
+			if rec.Code != tc.want {
+				t.Fatalf("%s %s = %d %s, want %d", tc.method, tc.path, rec.Code, rec.Body.String(), tc.want)
+			}
+			if got := rec.Header().Get("Cache-Control"); got != "no-store" {
+				t.Errorf("Cache-Control = %q, want no-store", got)
+			}
+			if got := rec.Header().Get("Pragma"); got != "no-cache" {
+				t.Errorf("Pragma = %q, want no-cache", got)
+			}
+		})
 	}
 }
