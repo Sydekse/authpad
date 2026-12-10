@@ -2,6 +2,9 @@ package service
 
 import (
 	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -85,22 +88,29 @@ func (s *OAuthService) providerCallbackURL(callbackBaseURL, provider string) str
 	return strings.TrimSuffix(callbackBaseURL, "/") + s.CallbackPath(provider)
 }
 
-// AuthURL returns the provider authorization URL and state for the given redirect_uri (frontend URL).
-func (s *OAuthService) AuthURL(ctx context.Context, provider, redirectURI, callbackBaseURL string) (authURL string, state string, err error) {
+// AuthURL returns the provider authorization URL, its state, and the PKCE code
+// verifier that Callback must be given, for the given redirect_uri (frontend URL).
+func (s *OAuthService) AuthURL(ctx context.Context, provider, redirectURI, callbackBaseURL string) (authURL, state, codeVerifier string, err error) {
 	redirectURI = strings.TrimSpace(redirectURI)
 	if !security.RedirectAllowed(s.cfg, redirectURI) {
-		return "", "", fmt.Errorf("redirect uri is not allowed")
+		return "", "", "", fmt.Errorf("redirect uri is not allowed")
 	}
+	verifierBytes := make([]byte, 32)
+	if _, err := rand.Read(verifierBytes); err != nil {
+		return "", "", "", err
+	}
+	codeVerifier = base64.RawURLEncoding.EncodeToString(verifierBytes)
+	challenge := sha256.Sum256([]byte(codeVerifier))
 	state, err = s.stateRepo.Create(ctx, redirectURI, OAuthStateTTL)
 	if err != nil {
-		return "", "", err
+		return "", "", "", err
 	}
 	callbackURL := s.providerCallbackURL(callbackBaseURL, provider)
 
 	switch provider {
 	case ProviderGoogle:
 		if s.cfg.OAuth.GoogleClientID == "" {
-			return "", "", fmt.Errorf("google oauth not configured")
+			return "", "", "", fmt.Errorf("google oauth not configured")
 		}
 		u, _ := url.Parse(googleAuthURL)
 		q := u.Query()
@@ -109,11 +119,13 @@ func (s *OAuthService) AuthURL(ctx context.Context, provider, redirectURI, callb
 		q.Set("response_type", "code")
 		q.Set("scope", "openid email profile")
 		q.Set("state", state)
+		q.Set("code_challenge", base64.RawURLEncoding.EncodeToString(challenge[:]))
+		q.Set("code_challenge_method", "S256")
 		u.RawQuery = q.Encode()
-		return u.String(), state, nil
+		return u.String(), state, codeVerifier, nil
 	case ProviderGitHub:
 		if s.cfg.OAuth.GitHubClientID == "" {
-			return "", "", fmt.Errorf("github oauth not configured")
+			return "", "", "", fmt.Errorf("github oauth not configured")
 		}
 		u, _ := url.Parse(githubAuthURL)
 		q := u.Query()
@@ -121,10 +133,12 @@ func (s *OAuthService) AuthURL(ctx context.Context, provider, redirectURI, callb
 		q.Set("redirect_uri", callbackURL)
 		q.Set("scope", "user:email read:user")
 		q.Set("state", state)
+		q.Set("code_challenge", base64.RawURLEncoding.EncodeToString(challenge[:]))
+		q.Set("code_challenge_method", "S256")
 		u.RawQuery = q.Encode()
-		return u.String(), state, nil
+		return u.String(), state, codeVerifier, nil
 	default:
-		return "", "", fmt.Errorf("unknown provider: %s", provider)
+		return "", "", "", fmt.Errorf("unknown provider: %s", provider)
 	}
 }
 
@@ -178,7 +192,7 @@ func (s *OAuthService) finishSession(ctx context.Context, userID uuid.UUID, ipAd
 }
 
 // Callback exchanges code for token, fetches provider user, creates or links account, creates session.
-func (s *OAuthService) Callback(ctx context.Context, provider, code, state, callbackBaseURL, ipAddress, userAgent string) (redirectURI string, result *TokenAndUser, err error) {
+func (s *OAuthService) Callback(ctx context.Context, provider, code, state, codeVerifier, callbackBaseURL, ipAddress, userAgent string) (redirectURI string, result *TokenAndUser, err error) {
 	redirectURI, ok := s.stateRepo.Consume(ctx, state)
 	if !ok {
 		return "", nil, fmt.Errorf("invalid state")
@@ -193,13 +207,13 @@ func (s *OAuthService) Callback(ctx context.Context, provider, code, state, call
 
 	switch provider {
 	case ProviderGoogle:
-		accessToken, err = s.exchangeGoogle(ctx, code, callbackURL)
+		accessToken, err = s.exchangeGoogle(ctx, code, codeVerifier, callbackURL)
 		if err != nil {
 			return redirectURI, nil, err
 		}
 		providerUserID, email, name, imageURL, err = s.fetchGoogleUser(ctx, accessToken)
 	case ProviderGitHub:
-		accessToken, err = s.exchangeGitHub(ctx, code, callbackURL)
+		accessToken, err = s.exchangeGitHub(ctx, code, codeVerifier, callbackURL)
 		if err != nil {
 			return redirectURI, nil, err
 		}
@@ -357,9 +371,10 @@ func (s *OAuthService) completeTenancy(ctx context.Context, userID uuid.UUID, na
 	return nil
 }
 
-func (s *OAuthService) exchangeGoogle(ctx context.Context, code, callbackURL string) (string, error) {
+func (s *OAuthService) exchangeGoogle(ctx context.Context, code, codeVerifier, callbackURL string) (string, error) {
 	data := url.Values{}
 	data.Set("code", code)
+	data.Set("code_verifier", codeVerifier)
 	data.Set("client_id", s.cfg.OAuth.GoogleClientID)
 	data.Set("client_secret", s.cfg.OAuth.GoogleClientSecret)
 	data.Set("redirect_uri", callbackURL)
@@ -412,9 +427,10 @@ func (s *OAuthService) fetchGoogleUser(ctx context.Context, accessToken string) 
 	return u.ID, u.Email, u.Name, u.Picture, nil
 }
 
-func (s *OAuthService) exchangeGitHub(ctx context.Context, code, callbackURL string) (string, error) {
+func (s *OAuthService) exchangeGitHub(ctx context.Context, code, codeVerifier, callbackURL string) (string, error) {
 	data := url.Values{}
 	data.Set("code", code)
+	data.Set("code_verifier", codeVerifier)
 	data.Set("client_id", s.cfg.OAuth.GitHubClientID)
 	data.Set("client_secret", s.cfg.OAuth.GitHubClientSecret)
 	data.Set("redirect_uri", callbackURL)

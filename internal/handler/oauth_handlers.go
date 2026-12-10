@@ -19,8 +19,9 @@ type OAuthHandlers struct {
 	Cfg   *apptypes.AppConfig
 }
 
-// oauthStateCookie ties a sign-in's state to the browser that started it, so
-// a callback URL from someone else's sign-in cannot log this browser in.
+// oauthStateCookie holds "<state>.<PKCE code verifier>". The state ties a
+// sign-in to the browser that started it, so a callback URL from someone
+// else's sign-in cannot log this browser in.
 const oauthStateCookie = "oauth_state"
 
 func (h *OAuthHandlers) stateCookie(provider, value string, maxAge int) *http.Cookie {
@@ -65,13 +66,13 @@ func (h *OAuthHandlers) OAuthInit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	callbackBaseURL := getCallbackBaseURL(r)
-	authURL, state, err := h.OAuth.AuthURL(r.Context(), provider, redirectURI, callbackBaseURL)
+	authURL, state, verifier, err := h.OAuth.AuthURL(r.Context(), provider, redirectURI, callbackBaseURL)
 	if err != nil {
 		log.Warn().Err(err).Str("provider", provider).Msg("oauth init")
 		apierror.BadRequest(w, "OAUTH_CONFIG", "OAuth is not configured for this provider")
 		return
 	}
-	http.SetCookie(w, h.stateCookie(provider, state, int(service.OAuthStateTTL.Seconds())))
+	http.SetCookie(w, h.stateCookie(provider, state+"."+verifier, int(service.OAuthStateTTL.Seconds())))
 	http.Redirect(w, r, authURL, http.StatusFound)
 }
 
@@ -89,7 +90,11 @@ func (h *OAuthHandlers) OAuthCallback(w http.ResponseWriter, r *http.Request) {
 	}
 	// Checked before the state is consumed, and a mismatch keeps the cookie, so
 	// a forged callback cannot spend or break this browser's own sign-in.
-	if c, _ := r.Cookie(oauthStateCookie); c == nil || c.Value == "" || !security.EqualSecret(c.Value, state) {
+	var cookieState, verifier string
+	if c, _ := r.Cookie(oauthStateCookie); c != nil {
+		cookieState, verifier, _ = strings.Cut(c.Value, ".")
+	}
+	if cookieState == "" || verifier == "" || !security.EqualSecret(cookieState, state) {
 		log.Warn().Str("provider", provider).Msg("oauth callback: state was not issued to this browser")
 		h.fail(w, r)
 		return
@@ -98,7 +103,7 @@ func (h *OAuthHandlers) OAuthCallback(w http.ResponseWriter, r *http.Request) {
 	callbackBaseURL := getCallbackBaseURL(r)
 	ip := clientIP(r, h.Cfg)
 	ua := r.Header.Get("User-Agent")
-	redirectURI, result, err := h.OAuth.Callback(r.Context(), provider, code, state, callbackBaseURL, ip, ua)
+	redirectURI, result, err := h.OAuth.Callback(r.Context(), provider, code, state, verifier, callbackBaseURL, ip, ua)
 	if err != nil {
 		log.Warn().Err(err).Str("provider", provider).Msg("oauth callback")
 		if errors.Is(err, service.ErrAccountLocked) {
