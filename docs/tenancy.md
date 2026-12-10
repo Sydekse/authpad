@@ -55,7 +55,7 @@ Mounted under your `Mount` prefix (for example `/api/v1`). Callers must be membe
 | `GET` / `PATCH` | `/organizations/{slug}` | Member read; owner/admin patch |
 | `GET` | `/organizations/{slug}/members` | Membership-checked |
 | `PATCH` | `/organizations/{slug}/members/{userId}` | `{ "role" }`. Owner or admin. Cannot assign `owner`. Admin cannot change an owner or admin, or assign `admin`. |
-| `DELETE` | `/organizations/{slug}/members/{userId}` | Ends the membership (`status=removed`). The last owner cannot be removed. |
+| `DELETE` | `/organizations/{slug}/members/{userId}` | Ends the membership (`status=removed`) and clears the org from that member's sessions. The last owner cannot be removed. |
 | `GET` / `POST` | `/organizations/{slug}/roles` | Create is owner-only |
 | `GET` / `POST` / `DELETE` | `/organizations/{slug}/departments` | |
 | `GET` / `POST` / `DELETE` | `/organizations/{slug}/levels` | |

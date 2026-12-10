@@ -272,7 +272,7 @@ func (s *OrgService) AddMember(ctx context.Context, orgID, userID uuid.UUID, rol
 	if err != nil {
 		return nil, err
 	}
-	if existing == nil {
+	if existing == nil || existing.Status != "active" {
 		if err := s.checkMembershipLimit(ctx, userID); err != nil {
 			return nil, err
 		}
@@ -341,7 +341,8 @@ func (s *OrgService) ChangeMemberRole(ctx context.Context, slug string, actor, t
 	return s.repo.GetMembership(ctx, org.ID, target)
 }
 
-// RemoveMember ends an active membership. The row stays so the person can be invited again.
+// RemoveMember ends an active membership and unsets the organization on the
+// member's sessions. The row stays so the person can be invited again.
 func (s *OrgService) RemoveMember(ctx context.Context, slug string, actor, target uuid.UUID) error {
 	org, actorM, targetM, owners, err := s.memberChangeContext(ctx, slug, actor, target)
 	if err != nil {
@@ -357,7 +358,7 @@ func (s *OrgService) RemoveMember(ctx context.Context, slug string, actor, targe
 	if n == 0 {
 		return ErrNotOrgMember
 	}
-	return nil
+	return s.auth.ClearActiveOrganization(ctx, target, org.ID)
 }
 
 func (s *OrgService) memberChangeContext(ctx context.Context, slug string, actor, target uuid.UUID) (*idp.Organization, *idp.OrganizationMembership, *idp.OrganizationMembership, int, error) {
@@ -673,23 +674,25 @@ func (s *OrgService) CompleteOnSignup(ctx context.Context, userID uuid.UUID, org
 	return org, "owner", nil
 }
 
+// ActivePayload describes the session's active organization, or returns nil
+// unless userID is an active member of it.
 func (s *OrgService) ActivePayload(ctx context.Context, userID uuid.UUID, orgID *uuid.UUID) map[string]any {
 	if !s.enabled() || orgID == nil {
 		return nil
 	}
+	m, err := s.RequireMember(ctx, *orgID, userID)
+	if err != nil {
+		return nil
+	}
 	org, err := s.repo.GetByID(ctx, *orgID)
 	if err != nil || org == nil {
-		return map[string]any{"id": orgID.String()}
-	}
-	role := ""
-	if m, err := s.repo.GetMembership(ctx, org.ID, userID); err == nil && m != nil {
-		role = m.Role
+		return nil
 	}
 	return map[string]any{
 		"id":       org.ID.String(),
 		"slug":     org.Slug,
 		"name":     org.Name,
-		"org_role": role,
+		"org_role": m.Role,
 	}
 }
 

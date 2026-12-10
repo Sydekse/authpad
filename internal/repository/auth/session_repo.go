@@ -114,6 +114,12 @@ func (r *SessionRepo) SetActiveOrganization(ctx context.Context, id uuid.UUID, o
 	return err
 }
 
+// ClearActiveOrganization unsets orgID on every session of userID that has it active.
+func (r *SessionRepo) ClearActiveOrganization(ctx context.Context, userID, orgID uuid.UUID) error {
+	_, err := r.db.Exec(ctx, `UPDATE sessions SET active_organization_id = NULL WHERE user_id = $1 AND active_organization_id = $2`, userID, orgID)
+	return err
+}
+
 // IssueToken replaces the token hash of a live session without changing its
 // expiry, and returns the session's user and state. It returns ok=false when
 // the session is revoked, expired or unknown.
