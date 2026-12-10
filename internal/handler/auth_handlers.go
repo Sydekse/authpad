@@ -263,6 +263,10 @@ func (h *AuthHandlers) PasswordReset(w http.ResponseWriter, r *http.Request) {
 			apierror.BadRequest(w, "WEAK_PASSWORD", err.Error())
 			return
 		}
+		if err == service.ErrAccountInactive {
+			apierror.Forbidden(w, "ACCOUNT_INACTIVE", "This account is not active")
+			return
+		}
 		apierror.Internal(w, "RESET_FAILED", "Could not reset password")
 		return
 	}
@@ -399,7 +403,7 @@ func (h *AuthHandlers) LogoutAll(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *AuthHandlers) Session(w http.ResponseWriter, r *http.Request) {
-	token := getSessionToken(r, h.Cfg)
+	token, fromCookie := sessionToken(r, h.Cfg)
 	if token == "" {
 		apierror.UnauthorizedWithRedirect(w, h.Cfg.Pages.SignInURL, r.URL.RequestURI(), "NO_SESSION", "No session token")
 		return
@@ -420,12 +424,15 @@ func (h *AuthHandlers) Session(w http.ResponseWriter, r *http.Request) {
 	out := map[string]any{
 		"valid": true,
 		"user":  map[string]string{"id": sess.UserID.String()},
-		"token": token,
 		"session": map[string]any{
 			"id":         sess.ID.String(),
 			"created_at": sess.CreatedAt.Format(time.RFC3339),
 			"expires_at": sess.ExpiresAt.Format(time.RFC3339),
 		},
+	}
+	// A cookie token is HttpOnly so page script cannot read it; echoing it would undo that.
+	if !fromCookie {
+		out["token"] = token
 	}
 	if h.Orgs != nil {
 		if payload := h.Orgs.ActivePayload(r.Context(), sess.UserID, sess.ActiveOrganizationID); payload != nil {

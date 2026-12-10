@@ -109,6 +109,16 @@ func redisRateLimiter(requestsPerMinute, burst int, redisURL string, trusted []*
 	}
 }
 
+// NoStore keeps responses out of browser and proxy caches. Auth responses carry
+// session tokens and account data.
+func NoStore(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("Pragma", "no-cache")
+		next.ServeHTTP(w, r)
+	})
+}
+
 const CSRFCookieName = "csrf_token"
 
 // CSRFConfig controls double-submit CSRF enforcement.

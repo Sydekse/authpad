@@ -46,7 +46,7 @@ On signup (when `REQUIRE_EMAIL_VERIFICATION=true`), an email is sent with a link
 
 ### Password reset
 
-Reset emails link to `ResetPasswordURL?token=...`. Your page calls `POST /api/v1/auth/password/reset`.
+Reset emails link to `ResetPasswordURL?token=...`. Your page calls `POST /api/v1/auth/password/reset`. A successful reset signs out every session of the account and voids its other reset links; the user signs in again with the new password. A locked, suspended or pending-deletion account gets `403 ACCOUNT_INACTIVE`.
 
 ## Reference UI
 

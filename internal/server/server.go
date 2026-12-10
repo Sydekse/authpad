@@ -282,6 +282,7 @@ func (s *Server) Mount(r chi.Router, basePath string) {
 	})
 
 	r.Route(basePath, func(r chi.Router) {
+		r.Use(middleware.NoStore)
 		if s.magic != nil && !s.skipPath("/magic-link") {
 			// No rateLimit/csrf on the request route: it carries its own per-email and
 			// per-IP limits and must answer 202 when limited. It sets no session.
