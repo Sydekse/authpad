@@ -312,7 +312,7 @@ func (s *Server) Mount(r chi.Router, basePath string) {
 
 		r.Get("/auth/mfa", s.mfa.ListFactors)
 		r.With(csrf).Post("/auth/mfa/enroll", s.mfa.EnrollTOTP)
-		r.With(csrf).Post("/auth/mfa/verify", s.mfa.VerifyTOTP)
+		r.With(rateLimit, csrf).Post("/auth/mfa/verify", s.mfa.VerifyTOTP)
 		r.With(rateLimit, csrf).Post("/auth/mfa/challenge", s.mfa.Challenge)
 		r.With(csrf).Post("/auth/mfa/webauthn/register/begin", s.mfa.WebAuthnRegisterBegin)
 		r.With(csrf).Post("/auth/mfa/webauthn/register/finish", s.mfa.WebAuthnRegisterFinish)

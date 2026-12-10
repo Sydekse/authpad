@@ -51,7 +51,7 @@ err := auth.MigrateWithOptions(ctx, dsn, dsn, auth.MigrationOptions{
 |-------|-------------|
 | `AUTH_DATABASE_URL` | PostgreSQL URL for auth tables |
 | `IDP_DATABASE_URL` | PostgreSQL URL for profile/roles (optional but recommended; defaults to the auth DSN) |
-| `SESSION_SECRET` | Required in production (32+ chars) |
+| `SESSION_SECRET` | Required in production (32+ chars). Also the key that encrypts TOTP secrets: without it TOTP enrollment is refused, and changing it stops every enrolled authenticator from working |
 
 ## Developer-defined roles
 

@@ -61,8 +61,11 @@ Device management:
 
 - List factors: `GET /api/v1/auth/mfa`
 - TOTP: `POST /api/v1/auth/mfa/enroll`, `POST /api/v1/auth/mfa/verify`
+- TOTP secrets are stored encrypted (AES-256-GCM, key derived from `SESSION_SECRET` with HKDF-SHA256). A secret stored in plaintext by an older release still works and is encrypted the next time it accepts a code
+- An enrolled factor counts only after `POST /api/v1/auth/mfa/verify` accepts a code from it. That response carries 8 new `recovery_codes` (80 bits each, stored as HMAC-SHA256 keyed from `SESSION_SECRET`), which replace the user's earlier ones; starting an enrollment leaves existing codes alone. `/auth/mfa/verify` is rate limited
+- Each TOTP code is accepted once: a code for the same or an earlier 30-second step than the last accepted one is refused
+- Login challenge (`POST /api/v1/auth/mfa/challenge`): a session may try 5 codes, and the 5th wrong one revokes it (`401 MFA_ATTEMPTS_EXCEEDED`). Passing the challenge replaces the session token: the response's `token` and `Set-Cookie` carry the new one, and the pre-MFA token stops working
 - WebAuthn (simplified): register begin/finish endpoints
-- Recovery codes generated on TOTP enroll
 - Remove factor: `DELETE /api/v1/auth/mfa/{id}`
 
 ## GDPR

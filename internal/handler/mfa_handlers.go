@@ -2,8 +2,10 @@ package handler
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/Sydekse/authpad/internal/apptypes"
 	"github.com/Sydekse/authpad/internal/service"
@@ -54,16 +56,18 @@ func (h *MFAHandlers) EnrollTOTP(w http.ResponseWriter, r *http.Request) {
 		body.Label = "Authenticator"
 	}
 	result, err := h.MFA.EnrollTOTP(r.Context(), *userID, body.Label)
+	if errors.Is(err, service.ErrMFANotConfigured) {
+		apierror.WriteJSON(w, http.StatusServiceUnavailable, "MFA_NOT_CONFIGURED", "TOTP MFA is not configured on this server")
+		return
+	}
 	if err != nil {
 		apierror.Internal(w, "MFA_ENROLL_FAILED", "Could not enroll TOTP")
 		return
 	}
-	codes, _ := h.MFA.GenerateRecoveryCodes(r.Context(), *userID, 8)
 	writeJSON(w, http.StatusOK, map[string]any{
-		"factor_id":      result.FactorID,
-		"secret":         result.Secret,
-		"uri":            result.URI,
-		"recovery_codes": codes,
+		"factor_id": result.FactorID,
+		"secret":    result.Secret,
+		"uri":       result.URI,
 	})
 }
 
@@ -85,11 +89,20 @@ func (h *MFAHandlers) VerifyTOTP(w http.ResponseWriter, r *http.Request) {
 		apierror.BadRequest(w, "INVALID_ID", "Invalid factor ID")
 		return
 	}
-	if err := h.MFA.VerifyTOTP(r.Context(), *userID, factorID, body.Code); err != nil {
+	codes, err := h.MFA.VerifyTOTP(r.Context(), *userID, factorID, body.Code)
+	if errors.Is(err, service.ErrMFAInvalid) {
 		apierror.BadRequest(w, "MFA_INVALID", "Invalid MFA code")
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+	if err != nil {
+		apierror.Internal(w, "MFA_VERIFY_FAILED", "Could not confirm the authenticator")
+		return
+	}
+	out := map[string]any{"ok": true}
+	if len(codes) > 0 {
+		out["recovery_codes"] = codes
+	}
+	writeJSON(w, http.StatusOK, out)
 }
 
 func (h *MFAHandlers) DeleteFactor(w http.ResponseWriter, r *http.Request) {
@@ -118,7 +131,7 @@ func (h *MFAHandlers) WebAuthnRegisterFinish(w http.ResponseWriter, r *http.Requ
 }
 
 func (h *MFAHandlers) Challenge(w http.ResponseWriter, r *http.Request) {
-	userID, sessID, token, ok := requirePendingMFASession(w, r, h.Auth, h.Cfg)
+	userID, sessID, _, ok := requirePendingMFASession(w, r, h.Auth, h.Cfg)
 	if !ok {
 		return
 	}
@@ -139,8 +152,20 @@ func (h *MFAHandlers) Challenge(w http.ResponseWriter, r *http.Request) {
 		}
 		factorID = &id
 	}
-	if err := h.MFA.VerifyLoginCode(r.Context(), *userID, factorID, body.Code); err != nil {
+	if err := h.MFA.VerifyLoginChallenge(r.Context(), *sessID, *userID, factorID, body.Code); err != nil {
+		if errors.Is(err, service.ErrMFAAttemptsExceeded) {
+			clearSessionCookie(w, h.Cfg)
+			apierror.Unauthorized(w, "MFA_ATTEMPTS_EXCEEDED", "Too many invalid MFA codes; sign in again")
+			return
+		}
 		apierror.BadRequest(w, "MFA_INVALID", "Invalid MFA code")
+		return
+	}
+	// Replace the token before the session becomes full, so the pre-MFA
+	// token never works as a full session.
+	token, _, expiresAt, _, err := h.Auth.IssueSessionToken(r.Context(), *sessID)
+	if err != nil {
+		apierror.Internal(w, "MFA_FAILED", "Could not complete MFA challenge")
 		return
 	}
 	if err := h.Auth.SetSessionMFAPending(r.Context(), *sessID, false); err != nil {
@@ -154,6 +179,7 @@ func (h *MFAHandlers) Challenge(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	setSessionCookie(w, token, h.Cfg, time.Until(expiresAt))
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":    true,
 		"token": token,

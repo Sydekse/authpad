@@ -1,6 +1,7 @@
 package security
 
 import (
+	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
@@ -21,4 +22,12 @@ func GenerateOpaqueToken() (string, error) {
 func HashToken(token string) string {
 	h := sha256.Sum256([]byte(token))
 	return base64.URLEncoding.EncodeToString(h[:])
+}
+
+// KeyedHashToken is HashToken with HMAC-SHA256 under key, so a leaked hash
+// cannot be brute-forced without the key.
+func KeyedHashToken(key []byte, token string) string {
+	m := hmac.New(sha256.New, key)
+	m.Write([]byte(token))
+	return base64.URLEncoding.EncodeToString(m.Sum(nil))
 }
