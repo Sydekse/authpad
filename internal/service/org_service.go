@@ -33,6 +33,11 @@ var (
 )
 
 var (
+	ErrAlreadyOrgMember    = errors.New("already a member of this organization")
+	ErrInviteEmailMismatch = errors.New("invitation was sent to a different email address")
+)
+
+var (
 	slugPattern    = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$`)
 	orgRolePattern = regexp.MustCompile(`^[a-z][a-z0-9_]{1,49}$`)
 )
@@ -481,7 +486,16 @@ func (s *OrgService) invite(ctx context.Context, slug string, actor *uuid.UUID, 
 	return rawToken, inv, nil
 }
 
+// AcceptInvite joins userID to the invitation's organization. The account's
+// email must be the invited one and verified.
 func (s *OrgService) AcceptInvite(ctx context.Context, rawToken string, userID uuid.UUID) (*idp.Organization, error) {
+	return s.acceptInvite(ctx, rawToken, userID, true)
+}
+
+// acceptInvite skips the verified check only for an account created by the
+// same signup request: it cannot be verified yet, and signup must still match
+// the invited email.
+func (s *OrgService) acceptInvite(ctx context.Context, rawToken string, userID uuid.UUID, requireVerified bool) (*idp.Organization, error) {
 	if !s.enabled() {
 		return nil, ErrTenancyDisabled
 	}
@@ -498,7 +512,7 @@ func (s *OrgService) AcceptInvite(ctx context.Context, rawToken string, userID u
 	if time.Now().After(inv.ExpiresAt) {
 		return nil, ErrInviteInvalid
 	}
-	if err := s.checkMembershipLimit(ctx, userID); err != nil {
+	if err := s.inviteEmailErr(ctx, inv, userID, requireVerified); err != nil {
 		return nil, err
 	}
 	deptID, levelID := extrasFromPayload(inv.Payload)
@@ -520,7 +534,7 @@ func (s *OrgService) AcceptInvite(ctx context.Context, rawToken string, userID u
 			levelID = nil
 		}
 	}
-	if err := s.repo.AddMembership(ctx, &idp.OrganizationMembership{
+	err = s.repo.AcceptInvitation(ctx, inv.ID, &idp.OrganizationMembership{
 		ID:             uuid.New(),
 		OrganizationID: inv.OrganizationID,
 		UserID:         userID,
@@ -529,16 +543,34 @@ func (s *OrgService) AcceptInvite(ctx context.Context, rawToken string, userID u
 		DepartmentID:   deptID,
 		LevelID:        levelID,
 		CreatedAt:      time.Now(),
-	}); err != nil {
-		return nil, err
-	}
-	if err := s.repo.AcceptInvitation(ctx, inv.ID); err != nil {
-		if errors.Is(err, idp_repo.ErrInvitationNotPending) {
-			return nil, ErrInviteUsed
-		}
+	}, s.cfg.Tenancy.MaxMembershipsPerUser)
+	switch {
+	case errors.Is(err, idp_repo.ErrInvitationNotPending):
+		return nil, ErrInviteUsed
+	case errors.Is(err, idp_repo.ErrMembershipActive):
+		return nil, ErrAlreadyOrgMember
+	case errors.Is(err, idp_repo.ErrMembershipLimit):
+		return nil, ErrMembershipLimit
+	case err != nil:
 		return nil, err
 	}
 	return s.repo.GetByID(ctx, inv.OrganizationID)
+}
+
+// inviteEmailErr reports why userID may not accept inv, or nil. An invitation
+// belongs to the address it was sent to.
+func (s *OrgService) inviteEmailErr(ctx context.Context, inv *idp.OrganizationInvitation, userID uuid.UUID, requireVerified bool) error {
+	u, err := s.auth.GetUserByID(ctx, userID)
+	if err != nil {
+		return err
+	}
+	if u == nil || !strings.EqualFold(strings.TrimSpace(u.Email), strings.TrimSpace(inv.Email)) {
+		return ErrInviteEmailMismatch
+	}
+	if requireVerified && !u.EmailVerified {
+		return ErrEmailNotVerified
+	}
+	return nil
 }
 
 func (s *OrgService) RevokeInvite(ctx context.Context, slug string, actor, inviteID uuid.UUID) error {
@@ -612,7 +644,7 @@ func (s *OrgService) CompleteOnSignup(ctx context.Context, userID uuid.UUID, org
 	inviteToken = strings.TrimSpace(inviteToken)
 	orgName = strings.TrimSpace(orgName)
 	if inviteToken != "" {
-		org, err := s.AcceptInvite(ctx, inviteToken, userID)
+		org, err := s.acceptInvite(ctx, inviteToken, userID, false)
 		if err != nil {
 			return nil, "", err
 		}

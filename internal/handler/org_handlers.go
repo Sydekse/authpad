@@ -37,6 +37,12 @@ func writeOrgErr(w http.ResponseWriter, err error) {
 		apierror.Conflict(w, "ROLE_EXISTS", err.Error())
 	case errors.Is(err, service.ErrLastOwner):
 		apierror.Conflict(w, "LAST_OWNER", err.Error())
+	case errors.Is(err, service.ErrAlreadyOrgMember):
+		apierror.Conflict(w, "ALREADY_MEMBER", err.Error())
+	case errors.Is(err, service.ErrInviteEmailMismatch):
+		apierror.Forbidden(w, "INVITE_EMAIL_MISMATCH", err.Error())
+	case errors.Is(err, service.ErrEmailNotVerified):
+		apierror.Forbidden(w, "EMAIL_NOT_VERIFIED", "Email verification required")
 	default:
 		apierror.Internal(w, "ORG_FAILED", err.Error())
 	}

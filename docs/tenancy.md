@@ -61,7 +61,7 @@ Mounted under your `Mount` prefix (for example `/api/v1`). Callers must be membe
 | `GET` / `POST` / `DELETE` | `/organizations/{slug}/levels` | |
 | `GET` / `POST` | `/organizations/{slug}/invitations` | Cannot invite `owner` |
 | `DELETE` | `/organizations/{slug}/invitations/{id}` | |
-| `POST` | `/organizations/invitations/accept` | `{ "token" }` for an existing account |
+| `POST` | `/organizations/invitations/accept` | `{ "token" }` for an existing account with the invited, verified email. An active member gets `409`. |
 | `GET` | `/organizations/invitations/{token}/validate` | Public; `{ valid, invite }` |
 | `POST` | `/session/organization` | `{ "slug" }` or `{ "organization_id" }`; empty body clears |
 
@@ -77,6 +77,8 @@ Invite body:
 ```
 
 `role` must exist **on that org**. `payload` is stored as JSON. On accept, `department_id` / `level_id` are applied if they belong to the org. If `callback_url` is set, Authpad emails `callback_url?token=…` through the configured mailer.
+
+An invitation is for its email address only. Accepting needs an account with that email (case-insensitive) and a verified address. Signup with `org_invite_token` must use that email. An invitation cannot change the role of someone who is already an active member; use `PATCH /organizations/{slug}/members/{userId}`. Accepting claims the invitation and writes the membership in one transaction, so a token is redeemed at most once and `MaxMembershipsPerUser` holds under concurrent requests.
 
 ## Host API
 
