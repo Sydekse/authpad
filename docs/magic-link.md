@@ -79,6 +79,7 @@ Failures:
 
 - `GET /api/v1/auth/session` with `Authorization: Bearer <session_token>` returns `{valid, user, token, session:{id, created_at, expires_at}, organization, org_role}` and `401` when invalid/expired/revoked, `403 MFA_REQUIRED` when MFA is pending. Bearer is accepted wherever the cookie is (`/auth/logout` to end the session, `/idp/userinfo`, `/account`, org routes).
 - If session rotation is enabled (`Session.RotateInterval`), `/auth/session` may rotate the token and return the new value in `token`; the app must store it, because the old one stops working.
+- A caller authenticated by the session cookie gets the same body without `token`, so page script cannot read the HttpOnly cookie through it; a rotated token arrives only as the new cookie. Every response under the API base path carries `Cache-Control: no-store` and `Pragma: no-cache`.
 - Mutating routes that need CSRF accept a validated bearer token without the CSRF header.
 - The app should keep the token server-side (its own cookie or store), not expose it to page scripts.
 

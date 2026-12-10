@@ -47,17 +47,24 @@ func clientIP(r *http.Request, cfg *apptypes.AppConfig) string {
 }
 
 func getSessionToken(r *http.Request, cfg *apptypes.AppConfig) string {
+	token, _ := sessionToken(r, cfg)
+	return token
+}
+
+// sessionToken returns the session token and whether it came from the session
+// cookie rather than an Authorization: Bearer header.
+func sessionToken(r *http.Request, cfg *apptypes.AppConfig) (string, bool) {
 	cookieName := cfg.Session.CookieName
 	if cookieName == "" {
 		cookieName = "session"
 	}
 	if c, _ := r.Cookie(cookieName); c != nil {
-		return c.Value
+		return c.Value, true
 	}
 	if h := r.Header.Get("Authorization"); len(h) > 7 && strings.EqualFold(h[:7], "Bearer ") {
-		return strings.TrimSpace(h[7:])
+		return strings.TrimSpace(h[7:]), false
 	}
-	return ""
+	return "", false
 }
 
 func setSessionCookie(w http.ResponseWriter, token string, cfg *apptypes.AppConfig, ttl ...time.Duration) {
