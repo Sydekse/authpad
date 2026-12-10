@@ -1,7 +1,11 @@
 package auth_test
 
 import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/base64"
 	"fmt"
+	"io"
 	"math/rand/v2"
 	"net/http"
 	"net/http/httptest"
@@ -150,4 +154,66 @@ func TestOAuthCallbackNeedsTheBrowserThatStartedIt(t *testing.T) {
 			t.Fatalf("callback did not clear the %s cookie: %+v", oauthStateCookie, c)
 		}
 	})
+}
+
+// tokenRequests records the form of each token request before passing it on.
+type tokenRequests struct {
+	next  http.RoundTripper
+	forms []url.Values
+}
+
+func (r *tokenRequests) RoundTrip(req *http.Request) (*http.Response, error) {
+	if strings.HasSuffix(req.URL.Path, "/token") || strings.HasSuffix(req.URL.Path, "/access_token") {
+		body, err := io.ReadAll(req.Body)
+		if err != nil {
+			return nil, err
+		}
+		form, err := url.ParseQuery(string(body))
+		if err != nil {
+			return nil, err
+		}
+		r.forms = append(r.forms, form)
+		req.Body = io.NopCloser(bytes.NewReader(body))
+	}
+	return r.next.RoundTrip(req)
+}
+
+func TestOAuthUsesPKCE(t *testing.T) {
+	a, h, p := newOAuthEnvWith(t, func(*auth.Config) {})
+	tokens := &tokenRequests{next: http.DefaultTransport}
+	http.DefaultTransport = tokens
+	t.Cleanup(func() { http.DefaultTransport = tokens.next })
+
+	for _, provider := range []string{"google", "github"} {
+		t.Run(provider, func(t *testing.T) {
+			if provider == "google" {
+				p.googleUser(uuid.NewString(), uniqueEmail(), true)
+			} else {
+				p.githubUserWith(rand.IntN(1<<40), "", fmt.Sprintf(`[{"email":%q,"primary":true,"verified":true}]`, uniqueEmail()))
+			}
+			start := send(h, http.MethodGet, "/api/v1/auth/oauth/"+provider+"?redirect_uri=https://app.example.com/callback", "", nil)
+			loc, err := url.Parse(start.Header().Get("Location"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			q := loc.Query()
+			if q.Get("code_challenge_method") != "S256" || q.Get("code_challenge") == "" {
+				t.Fatalf("%s authorization URL has no S256 code challenge: %s", provider, loc)
+			}
+
+			tokens.forms = nil
+			rec := send(h, http.MethodGet, "/api/v1/auth/oauth/"+provider+"/callback?code=provider-code&state="+url.QueryEscape(q.Get("state")), "", start.Result().Cookies())
+			if sessionUser(t, a, rec) == uuid.Nil {
+				t.Fatalf("sign-in failed: %d %s", rec.Code, rec.Body.String())
+			}
+			if len(tokens.forms) != 1 {
+				t.Fatalf("%d token requests, want 1", len(tokens.forms))
+			}
+			verifier := tokens.forms[0].Get("code_verifier")
+			sum := sha256.Sum256([]byte(verifier))
+			if len(verifier) < 43 || len(verifier) > 128 || base64.RawURLEncoding.EncodeToString(sum[:]) != q.Get("code_challenge") {
+				t.Fatalf("%s token request code_verifier %q does not answer the code challenge", provider, verifier)
+			}
+		})
+	}
 }
