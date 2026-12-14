@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/mail"
 	"strings"
 	"time"
 	"unicode"
@@ -28,6 +29,7 @@ var (
 	ErrAccountNotLocked     = errors.New("account is not locked")
 	ErrReauthRequired       = errors.New("recent sign-in required")
 	ErrAccountInactive      = errors.New("account is not active")
+	ErrInvalidEmail         = errors.New("invalid email")
 )
 
 // StaffFunc reports whether a user should receive the shorter staff idle timeout.
@@ -314,6 +316,47 @@ func (s *AuthService) CreateSessionWithTTL(ctx context.Context, userID uuid.UUID
 		return "", nil, err
 	}
 	return token, sess, nil
+}
+
+// IssueSession starts a session for a user the caller has already verified.
+// It refuses a user who is missing or not active. mfaPending leaves the session
+// waiting for its MFA code.
+func (s *AuthService) IssueSession(ctx context.Context, userID uuid.UUID, ipAddress, userAgent string, mfaPending bool) (string, *auth.Session, error) {
+	u, err := s.userRepo.GetByID(ctx, userID)
+	if err != nil {
+		return "", nil, err
+	}
+	if err := signInErr(u); err != nil {
+		return "", nil, err
+	}
+	return s.CreateSession(ctx, userID, ipAddress, userAgent, mfaPending)
+}
+
+// SetEmail changes a user's email and verified flag. The email is trimmed, as at signup.
+// An address another account uses returns ErrEmailTaken.
+func (s *AuthService) SetEmail(ctx context.Context, userID uuid.UUID, email string, verified bool) error {
+	email = strings.TrimSpace(email)
+	if addr, err := mail.ParseAddress(email); err != nil || addr.Address != email || len(email) > 255 {
+		return ErrInvalidEmail
+	}
+	other, err := s.userRepo.GetByEmail(ctx, email)
+	if err != nil {
+		return err
+	}
+	if other != nil && other.ID != userID {
+		return ErrEmailTaken
+	}
+	updated, err := s.userRepo.UpdateEmail(ctx, userID, email, verified)
+	if isUniqueViolation(err) {
+		return ErrEmailTaken
+	}
+	if err != nil {
+		return err
+	}
+	if !updated {
+		return ErrUserNotFound
+	}
+	return nil
 }
 
 func (s *AuthService) GetUserByID(ctx context.Context, id uuid.UUID) (*auth.UserAuth, error) {

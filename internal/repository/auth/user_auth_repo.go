@@ -91,6 +91,18 @@ func (r *UserAuthRepo) SetEmailVerified(ctx context.Context, id uuid.UUID) error
 	return err
 }
 
+// UpdateEmail sets a live user's email and verified flag. It reports false when no live user has that id.
+func (r *UserAuthRepo) UpdateEmail(ctx context.Context, id uuid.UUID, email string, verified bool) (bool, error) {
+	tag, err := r.db.Exec(ctx, `
+		UPDATE users_auth SET email = $1, email_verified = $2, updated_at = NOW()
+		WHERE id = $3 AND deleted_at IS NULL
+	`, email, verified, id)
+	if err != nil {
+		return false, err
+	}
+	return tag.RowsAffected() == 1, nil
+}
+
 // Anonymize soft-deletes and anonymizes a user record. The row is kept, so ON
 // DELETE CASCADE never fires: the same transaction revokes the user's sessions
 // and removes everything that could sign them in again.

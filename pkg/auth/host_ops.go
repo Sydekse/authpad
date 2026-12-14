@@ -176,6 +176,61 @@ func (a *Auth) Login(ctx context.Context, email, password, ip, ua string) (*Logi
 	return out, nil
 }
 
+// IssueSession starts a session for a user the host has already verified
+// by its own means, such as a code sent by SMS. It checks no credential, so
+// the caller owns that check. A missing user returns ErrUserNotFound, a locked
+// one ErrAccountLocked and any other non-active one ErrAccountInactive.
+// As with Login, a user with a verified MFA factor gets an MFA-pending session
+// and MFARequired is true; the host finishes with CompleteMFA.
+func (a *Auth) IssueSession(ctx context.Context, userID uuid.UUID, ip, ua string) (*LoginResult, error) {
+	if a == nil || a.srv == nil || a.srv.AuthSvc == nil {
+		return nil, errors.New("auth is not initialized")
+	}
+	user, err := a.srv.AuthSvc.GetUserByID(ctx, userID)
+	if err != nil {
+		return nil, err
+	}
+	needMFA := false
+	if a.srv.MFASvc != nil {
+		if needMFA, err = a.srv.MFASvc.UserHasMFA(ctx, userID); err != nil {
+			return nil, err
+		}
+	}
+	token, sess, err := a.srv.AuthSvc.IssueSession(ctx, userID, ip, ua, needMFA)
+	if err != nil {
+		return nil, err
+	}
+	if a.srv.AuditSvc != nil {
+		a.srv.AuditSvc.LogAuth(ctx, &userID, "session.issued", ip, ua, map[string]any{"method": "host"})
+	}
+	return &LoginResult{
+		UserID:      userID,
+		Email:       user.Email,
+		Token:       token,
+		SessionID:   sess.ID,
+		ExpiresAt:   sess.ExpiresAt,
+		MFARequired: needMFA,
+	}, nil
+}
+
+// SetAccountEmail replaces an account's email and sets its verified flag.
+// The email is trimmed, as at signup. An address another account uses returns
+// ErrEmailTaken, a malformed one ErrInvalidEmail and a missing user ErrUserNotFound.
+// Sessions stay valid.
+func (a *Auth) SetAccountEmail(ctx context.Context, userID uuid.UUID, email string, verified bool) error {
+	if a == nil || a.srv == nil || a.srv.AuthSvc == nil {
+		return errors.New("auth is not initialized")
+	}
+	email = strings.TrimSpace(email)
+	if err := a.srv.AuthSvc.SetEmail(ctx, userID, email, verified); err != nil {
+		return err
+	}
+	if a.srv.AuditSvc != nil {
+		a.srv.AuditSvc.LogAuth(ctx, &userID, "email.changed", "", "", map[string]any{"email": email, "verified": verified})
+	}
+	return nil
+}
+
 // ConfirmTOTP checks an authenticator code and marks that factor verified.
 // Confirming a factor replaces the user's recovery codes and returns the new
 // ones, to show once; a factor that was already confirmed returns none.

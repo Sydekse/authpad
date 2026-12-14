@@ -41,7 +41,45 @@ Prefer these helpers:
 | `PlatformInvite` | Invite into an org when the actor is not a member (platform operator) |
 | `SetUserStatus` / `RevokeAllSessions` | Suspend or reactivate an account and drop its sessions |
 | `Login` / `CompleteMFA` / `EnrollTOTP` / `ConfirmTOTP` | Password session, TOTP challenge (5 tries per session, then `ErrMFAAttemptsExceeded` and the session is revoked), authenticator enroll, mark a factor verified (returns its new recovery codes) |
+| `IssueSession` | Start a session for a user your host has already verified (for example by an SMS code). See below |
+| `SetAccountEmail` | Change an account's email and verified flag. See below |
 | `ImportAccount` | Insert a user that already has a bcrypt or argon2id hash |
+
+## Sign in without a password
+
+`IssueSession` creates a session for a user your host has verified by its own means. Authpad checks no credential here, so the host must do that check first.
+
+```go
+res, err := a.IssueSession(ctx, userID, clientIP, userAgent)
+switch {
+case errors.Is(err, auth.ErrAccountLocked):   // locked by LockAccount
+case errors.Is(err, auth.ErrAccountInactive): // suspended or pending deletion
+case errors.Is(err, auth.ErrUserNotFound):    // no such user, or deleted
+case err != nil:
+}
+// res.Token works as a Bearer token or session cookie value, and resolves through IdentityFromRequest.
+```
+
+- A user with a verified MFA factor gets an MFA-pending session, as after `Login`, and `res.MFARequired` is true. The access checks refuse that session until the host calls `CompleteMFA(ctx, res.SessionID, userID, code)`. A user without a verified factor gets a full session.
+- `ip` must be a valid IP address, as for `Login`.
+- The call writes a `session.issued` audit entry with `method: host`.
+- `LockAccount`, `SetUserStatus` and `RevokeAllSessions` end the session.
+
+## Change an account's email
+
+```go
+err := a.SetAccountEmail(ctx, userID, "new@example.com", true)
+```
+
+`SetAccountEmail` trims the address, as signup does, and sets `email_verified` to the value you pass. Existing sessions stay valid, and `Login` accepts the new address at once.
+
+| Error | Meaning |
+|-------|---------|
+| `ErrEmailTaken` | Another account uses that address |
+| `ErrInvalidEmail` | Empty, not a bare address, or over 255 characters |
+| `ErrUserNotFound` | No such user, or deleted |
+
+The call writes an `email.changed` audit entry holding the new address and the verified flag.
 
 ## Overlapping routes
 
