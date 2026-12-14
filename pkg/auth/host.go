@@ -20,6 +20,9 @@ var (
 	ErrEmailTaken       = service.ErrEmailTaken
 	ErrAccountLocked    = service.ErrAccountLocked
 	ErrAccountNotLocked = service.ErrAccountNotLocked
+	ErrUserNotFound     = service.ErrUserNotFound
+	ErrAccountInactive  = service.ErrAccountInactive
+	ErrInvalidEmail     = service.ErrInvalidEmail
 )
 
 type Identity struct {

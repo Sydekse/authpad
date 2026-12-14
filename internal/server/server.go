@@ -37,6 +37,7 @@ type Server struct {
 	authDB      *database.AuthDB
 	idpDB       *database.IdPDB
 	AuthSvc     *service.AuthService
+	AuditSvc    *service.AuditService
 	AccountSvc  *service.AccountService
 	IdPSvc      *service.IdPService
 	OrgSvc      *service.OrgService
@@ -186,6 +187,7 @@ func New(cfg apptypes.AppConfig) (*Server, error) {
 		authDB:     authDB,
 		idpDB:      idpDB,
 		AuthSvc:    authSvc,
+		AuditSvc:   auditSvc,
 		AccountSvc: accountSvc,
 		IdPSvc:     idpSvc,
 		OrgSvc:     orgSvc,
