@@ -182,3 +182,85 @@ func TestSetAccountEmailRefusesDuplicateInvalidAndUnknown(t *testing.T) {
 		t.Fatalf("audit rows for refused changes = %d", n)
 	}
 }
+
+func TestSetAccountEmailMapsUniqueViolationFromConcurrentWriter(t *testing.T) {
+	a, _ := testAuth(t)
+	ctx := context.Background()
+	mine := importedUser(t, a, strings.ToLower(uniqueEmail()))
+	before, _ := a.AccountByID(ctx, mine)
+	target := strings.ToLower(uniqueEmail())
+	suffix := strings.ReplaceAll(uuid.NewString(), "-", "")
+	fn, trg := "rival_claims_email_"+suffix, "rival_claims_email_trg_"+suffix
+	execSQL(t, `CREATE FUNCTION `+fn+`() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  IF NEW.email = '`+target+`' THEN
+    INSERT INTO users_auth (email) VALUES (NEW.email);
+  END IF;
+  RETURN NEW;
+END $$`)
+	execSQL(t, `CREATE TRIGGER `+trg+` BEFORE UPDATE OF email ON users_auth FOR EACH ROW EXECUTE FUNCTION `+fn+`()`)
+	t.Cleanup(func() {
+		execSQL(t, `DROP TRIGGER `+trg+` ON users_auth`)
+		execSQL(t, `DROP FUNCTION `+fn+`()`)
+	})
+
+	if err := a.SetAccountEmail(ctx, mine, target, true); !errors.Is(err, auth.ErrEmailTaken) {
+		t.Fatalf("err = %v, want ErrEmailTaken", err)
+	}
+	after, _ := a.AccountByID(ctx, mine)
+	if after.Email != before.Email {
+		t.Fatalf("email changed to %q after the refused update", after.Email)
+	}
+	if n := auditCount(t, mine, "email.changed"); n != 0 {
+		t.Fatalf("audit rows for the refused change = %d", n)
+	}
+}
+
+func TestIssueSessionForTOTPUserIsMFAPendingUntilCompleteMFA(t *testing.T) {
+	a, _ := testAuthWith(t, func(c *auth.Config) {
+		c.Roles = []auth.RoleDefinition{{Name: "admin"}}
+	})
+	ctx := context.Background()
+	h := mounted(a)
+	_, userID, enroll := confirmedTOTPUser(t, a)
+	if err := a.AssignRole(ctx, userID, "admin"); err != nil {
+		t.Fatal(err)
+	}
+
+	res, err := a.IssueSession(ctx, userID, "127.0.0.1", "test-agent")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !res.MFARequired {
+		t.Fatalf("result = %+v, want MFARequired", res)
+	}
+	cookies := []*http.Cookie{{Name: "session", Value: res.Token}}
+	if rec := send(h, http.MethodGet, "/api/v1/admin/roles", "", cookies); rec.Code != http.StatusForbidden {
+		t.Fatalf("admin route with the pending session = %d, want 403", rec.Code)
+	}
+	if id := identityVia(t, a, res.Token, true); id == nil || !id.MFAPending {
+		t.Fatalf("identity = %+v, want MFAPending", id)
+	}
+	if a.ValidBearerToken(httptest.NewRequest(http.MethodGet, "/", nil), res.Token) {
+		t.Fatal("pending session passed ValidBearerToken")
+	}
+
+	if err := a.CompleteMFA(ctx, res.SessionID, userID, "000000"); err == nil {
+		t.Fatal("a wrong code completed MFA")
+	}
+	if rec := send(h, http.MethodGet, "/api/v1/admin/roles", "", cookies); rec.Code != http.StatusForbidden {
+		t.Fatalf("admin route after a wrong code = %d, want 403", rec.Code)
+	}
+	if err := a.CompleteMFA(ctx, res.SessionID, userID, nextCode(t, enroll.Secret)); err != nil {
+		t.Fatal(err)
+	}
+	if rec := send(h, http.MethodGet, "/api/v1/admin/roles", "", cookies); rec.Code != http.StatusOK {
+		t.Fatalf("admin route after CompleteMFA = %d %s, want 200", rec.Code, rec.Body.String())
+	}
+	if id := identityVia(t, a, res.Token, true); id == nil || id.MFAPending {
+		t.Fatalf("identity after CompleteMFA = %+v, want full", id)
+	}
+	if !a.ValidBearerToken(httptest.NewRequest(http.MethodGet, "/", nil), res.Token) {
+		t.Fatal("completed session failed ValidBearerToken")
+	}
+}

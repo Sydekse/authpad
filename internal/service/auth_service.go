@@ -318,9 +318,10 @@ func (s *AuthService) CreateSessionWithTTL(ctx context.Context, userID uuid.UUID
 	return token, sess, nil
 }
 
-// IssueSession starts a full session for a user the caller has already verified.
-// It refuses a user who is missing or not active.
-func (s *AuthService) IssueSession(ctx context.Context, userID uuid.UUID, ipAddress, userAgent string) (string, *auth.Session, error) {
+// IssueSession starts a session for a user the caller has already verified.
+// It refuses a user who is missing or not active. mfaPending leaves the session
+// waiting for its MFA code.
+func (s *AuthService) IssueSession(ctx context.Context, userID uuid.UUID, ipAddress, userAgent string, mfaPending bool) (string, *auth.Session, error) {
 	u, err := s.userRepo.GetByID(ctx, userID)
 	if err != nil {
 		return "", nil, err
@@ -328,7 +329,7 @@ func (s *AuthService) IssueSession(ctx context.Context, userID uuid.UUID, ipAddr
 	if err := signInErr(u); err != nil {
 		return "", nil, err
 	}
-	return s.CreateSession(ctx, userID, ipAddress, userAgent, false)
+	return s.CreateSession(ctx, userID, ipAddress, userAgent, mfaPending)
 }
 
 // SetEmail changes a user's email and verified flag. The email is trimmed, as at signup.

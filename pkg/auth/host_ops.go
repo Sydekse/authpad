@@ -176,11 +176,12 @@ func (a *Auth) Login(ctx context.Context, email, password, ip, ua string) (*Logi
 	return out, nil
 }
 
-// IssueSession starts a full session for a user the host has already verified
+// IssueSession starts a session for a user the host has already verified
 // by its own means, such as a code sent by SMS. It checks no credential, so
 // the caller owns that check. A missing user returns ErrUserNotFound, a locked
-// one ErrAccountLocked and any other non-active one ErrAccountInactive. The
-// session is never MFA-pending, so a host that wants a second factor must ask for it first.
+// one ErrAccountLocked and any other non-active one ErrAccountInactive.
+// As with Login, a user with a verified MFA factor gets an MFA-pending session
+// and MFARequired is true; the host finishes with CompleteMFA.
 func (a *Auth) IssueSession(ctx context.Context, userID uuid.UUID, ip, ua string) (*LoginResult, error) {
 	if a == nil || a.srv == nil || a.srv.AuthSvc == nil {
 		return nil, errors.New("auth is not initialized")
@@ -189,7 +190,13 @@ func (a *Auth) IssueSession(ctx context.Context, userID uuid.UUID, ip, ua string
 	if err != nil {
 		return nil, err
 	}
-	token, sess, err := a.srv.AuthSvc.IssueSession(ctx, userID, ip, ua)
+	needMFA := false
+	if a.srv.MFASvc != nil {
+		if needMFA, err = a.srv.MFASvc.UserHasMFA(ctx, userID); err != nil {
+			return nil, err
+		}
+	}
+	token, sess, err := a.srv.AuthSvc.IssueSession(ctx, userID, ip, ua, needMFA)
 	if err != nil {
 		return nil, err
 	}
@@ -197,11 +204,12 @@ func (a *Auth) IssueSession(ctx context.Context, userID uuid.UUID, ip, ua string
 		a.srv.AuditSvc.LogAuth(ctx, &userID, "session.issued", ip, ua, map[string]any{"method": "host"})
 	}
 	return &LoginResult{
-		UserID:    userID,
-		Email:     user.Email,
-		Token:     token,
-		SessionID: sess.ID,
-		ExpiresAt: sess.ExpiresAt,
+		UserID:      userID,
+		Email:       user.Email,
+		Token:       token,
+		SessionID:   sess.ID,
+		ExpiresAt:   sess.ExpiresAt,
+		MFARequired: needMFA,
 	}, nil
 }
 

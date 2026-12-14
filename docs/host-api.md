@@ -47,7 +47,7 @@ Prefer these helpers:
 
 ## Sign in without a password
 
-`IssueSession` creates a full session for a user your host has verified by its own means. Authpad checks no credential here, so the host must do that check first.
+`IssueSession` creates a session for a user your host has verified by its own means. Authpad checks no credential here, so the host must do that check first.
 
 ```go
 res, err := a.IssueSession(ctx, userID, clientIP, userAgent)
@@ -60,7 +60,7 @@ case err != nil:
 // res.Token works as a Bearer token or session cookie value, and resolves through IdentityFromRequest.
 ```
 
-- The session is never MFA-pending. A host that wants a second factor must ask for it before it calls `IssueSession`.
+- A user with a verified MFA factor gets an MFA-pending session, as after `Login`, and `res.MFARequired` is true. The access checks refuse that session until the host calls `CompleteMFA(ctx, res.SessionID, userID, code)`. A user without a verified factor gets a full session.
 - `ip` must be a valid IP address, as for `Login`.
 - The call writes a `session.issued` audit entry with `method: host`.
 - `LockAccount`, `SetUserStatus` and `RevokeAllSessions` end the session.
